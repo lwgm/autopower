@@ -1,0 +1,10 @@
+appname               = AutoPower
+version               = 1.0.0
+display_name          = AutoPower
+desc                  = 定时开机和定时关机
+arch                  = x86_64
+source                = thirdparty
+maintainer            = your-name
+distributor           = your-name
+desktop_uidir         = ui
+desktop_applaunchname = AutoPower.Application

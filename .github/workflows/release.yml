@@ -1,0 +1,50 @@
+name: CI/CD - Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    name: Build and Publish Release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install fnpack
+        run: |
+          curl -L -o fnpack.exe "https://static2.fnnas.com/fnpack/fnpack-1.2.1-windows-amd64"
+          mkdir -Force "$env:USERPROFILE\.fnpack"
+          Move-Item fnpack.exe "$env:USERPROFILE\.fnpack\"
+          # 验证安装（使用完整路径）
+          & "$env:USERPROFILE\.fnpack\fnpack.exe" --help
+
+      - name: Package with fnpack
+        run: |
+          # 使用完整路径调用
+          & "$env:USERPROFILE\.fnpack\fnpack.exe" build
+
+      - name: Move fpk to dist
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $fpk_file = Get-ChildItem -Path . -Filter "*.fpk" | Select-Object -First 1
+          if ($fpk_file) {
+            Move-Item $fpk_file.FullName -Destination dist\
+            Write-Host "移动安装包到 dist/$($fpk_file.Name)"
+          } else {
+            Write-Host "错误: 未找到生成的 .fpk 文件"
+            exit 1
+          }
+
+      - name: Create Release and Upload Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.fpk
+          generate_release_notes: true

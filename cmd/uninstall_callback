@@ -1,0 +1,15 @@
+#!/bin/bash
+
+### This script is called after the user uninstalls the application.
+systemctl disable autopoweron.service 2>/dev/null || true
+systemctl stop autopoweron.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/autopoweron.service 2>/dev/null || true
+
+systemctl disable autopoweroff.service 2>/dev/null || true
+systemctl stop autopoweroff.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/autopoweroff.service 2>/dev/null || true
+
+[ "${wizard_data_action:-}" == "delete" ] && rm -rf "${TRIM_PKGVAR}"
+sudo rtcwake -m disable 2>/dev/null || true
+sudo shutdown -c 2>/dev/null || true
+exit 0

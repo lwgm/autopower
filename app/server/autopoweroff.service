@@ -1,0 +1,18 @@
+[Unit]
+Description=Schedule Shutdown after system starts
+# 确保文件系统和网络已就绪
+After=network.target local-fs.target
+
+[Service]
+Type=oneshot
+# 建议脚本开头加一点延迟，防止系统刚启动时某些底层驱动还没加载完
+ExecStartPre=/bin/bash -c 'until [ -x /vol1/@appcenter/AutoPower/server/poweroff.sh ]; do echo "Waiting for /vol1 mount and script availability..."; sleep 5; done'
+# 执行你的关机预约脚本
+ExecStart=/bin/bash /vol1/1000/program/autowakeup/schedule_shutdown.sh
+# 执行完后保持活跃状态，防止被系统误认为失败
+RemainAfterExit=yes
+# 如果脚本涉及网络查询或复杂逻辑，可以设个超时
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

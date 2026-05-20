@@ -1,0 +1,28 @@
+{
+    "data-share":
+    {
+        "shares":
+        [
+            {
+                "name": "AutoPower",
+                "permission":
+                {
+                    "rw":
+                    [
+                        "AutoPower"
+                    ]
+                }
+            },
+            {
+                "name": "AutoPower/data",
+                "permission":
+                {
+                    "rw":
+                    [
+                        "AutoPower"
+                    ]
+                }
+            }
+        ]
+    }
+}

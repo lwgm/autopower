@@ -1,0 +1,32 @@
+#!/bin/bash
+
+### This script is called after the user installs the application.
+LOG_FILE="${TRIM_PKGVAR}/deploy.log"
+chmod +x ${TRIM_APPDEST}/ui/index.cgi 2>/dev/null || true
+sed -i 's/\r$//' ${TRIM_APPDEST}/ui/index.cgi 2>/dev/null || true
+
+
+chmod +x ${TRIM_APPDEST}/server/poweron.sh 2>/dev/null || true
+chmod +x ${TRIM_APPDEST}/server/poweroff.sh 2>/dev/null || true
+
+NEW_PATH="${TRIM_APPDEST}/server"
+ON_SERVICE_FILE=${TRIM_APPDEST}/server/autopoweron.service
+OFF_SERVICE_FILE=${TRIM_APPDEST}/server/autopoweroff.service
+
+sed -i "s#^ExecStop=.*#ExecStop=/bin/bash $NEW_PATH/poweron.sh#" "${ON_SERVICE_FILE}"
+sed -i "s#^ExecStartPre=.*#ExecStartPre=/bin/bash -c 'until [ -x $NEW_PATH/poweroff.sh ]; do echo \"Waiting for mount...\"; sleep 5; done'#" "${OFF_SERVICE_FILE}"
+sed -i "s#^ExecStart=.*#ExecStart=/bin/bash $NEW_PATH/poweroff.sh#" "${OFF_SERVICE_FILE}"
+
+sudo cp -vpf "${TRIM_APPDEST}/server/autopoweron.service" /etc/systemd/system/autopoweron.service > "$LOG_FILE" 2>&1
+sudo cp -vpf "${TRIM_APPDEST}/server/autopoweroff.service" /etc/systemd/system/autopoweroff.service > "$LOG_FILE" 2>&1
+sudo systemctl daemon-reload
+
+if [ -f "${TRIM_PKGVAR}/setscheduler.json" ]; then
+    is_enabled=$(jq '.enabled' ${TRIM_PKGVAR}/setscheduler.json)
+    if [ "$is_enabled" = "true" ]; then
+        sudo systemctl enable --now autopoweron.service autopoweroff.service --no-block 2>/dev/null || true
+    fi
+fi
+
+
+exit 0

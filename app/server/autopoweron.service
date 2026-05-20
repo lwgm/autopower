@@ -1,0 +1,24 @@
+[Unit]
+Description=Save Wakeup Time to RTC on Shutdown
+DefaultDependencies=no
+Conflicts=shutdown.target
+# 必须在关机/重启/挂起操作真正开始前执行
+Before=shutdown.target reboot.target halt.target
+# 确保文件系统和网络（如果需要）还在
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 开机时不执行任何操作，或者仅打印信息
+ExecStart=/bin/true
+# 关键：关机时执行你的脚本
+ExecStop=/bin/bash /vol1/1000/program/autowakeup/testwakeup.sh
+# 必须设为 yes，否则 ExecStop 不会触发
+RemainAfterExit=yes
+# 允许脚本执行的最大时间（防止脚本卡死导致无法关机）
+TimeoutStopSec=30
+
+[Install]
+# 挂载到 multi-user.target 确保开机后该服务就处于活跃状态
+# 这样关机时才能触发 ExecStop
+WantedBy=multi-user.target
