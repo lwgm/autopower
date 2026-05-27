@@ -13,6 +13,8 @@ jobs:
       contents: write
 
     steps:
+      - name: Disable autocrlf
+        run: git config --system core.autocrlf false
       - name: Checkout code
         uses: actions/checkout@v4
         with:
