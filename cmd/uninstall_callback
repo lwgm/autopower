@@ -1,15 +1,156 @@
 #!/bin/bash
+#
+# AutoPower 2.0 卸载回调（fnOS 以包用户调用）
+#
+# 顺序（安全关键）：
+#   1. 先在 TRIM_PKGVAR 原子写入 .autopower-uninstalled 标记，让仍安装的 root 执行器
+#      在下一 tick 看到后停止调度，并清除 RTC 唤醒闹钟。
+#   2. 再按卸载向导的 wizard_data_action 处理数据：
+#        keep   （默认）：保留全部数据，仅新增卸载标记。
+#        delete         ：删除 TRIM_PKGVAR 中除卸载标记外的全部数据与日志；
+#                          保留标记供仍安装的 root 执行器识别（故删除后目录中仅剩标记）。
+#   3. 提示：root 执行器独立于应用安装，包用户不能卸载它；管理员可在卸载前或卸载后
+#      执行卸载命令（停止/删除 systemd 单元、清理 /usr/local/lib/autopower 与
+#      /var/lib/autopower，并清除 RTC 闹钟；不删除应用数据）。
+#
+# 本脚本不执行 sudo / systemctl / rtcwake，不触碰 /etc/systemd/system、
+# /usr/local/lib/autopower 与 /var/lib/autopower。
 
-### This script is called after the user uninstalls the application.
-systemctl disable autopoweron.service 2>/dev/null || true
-systemctl stop autopoweron.service 2>/dev/null || true
-sudo rm -f /etc/systemd/system/autopoweron.service 2>/dev/null || true
+set -u
 
-systemctl disable autopoweroff.service 2>/dev/null || true
-systemctl stop autopoweroff.service 2>/dev/null || true
-sudo rm -f /etc/systemd/system/autopoweroff.service 2>/dev/null || true
+VAR_DIR="${TRIM_PKGVAR:-}"
+PKG_USER="${TRIM_USERNAME:-AutoPower}"
+PKG_GROUP="${TRIM_GROUPNAME:-${PKG_USER}}"
+APP_VERSION="${TRIM_APPVER:-2.0.0}"
+ACTION="${wizard_data_action:-keep}"
+MARKER_NAME=".autopower-uninstalled"
+MARKER="${VAR_DIR:+${VAR_DIR}/${MARKER_NAME}}"
+LOG_FILE="${VAR_DIR:+${VAR_DIR}/uninstall.log}"
+UNINSTALL_CMD="sudo /usr/bin/python3 -I /usr/local/lib/autopower/autopower_executor.py uninstall"
 
-[ "${wizard_data_action:-}" == "delete" ] && rm -rf "${TRIM_PKGVAR}"
-sudo rtcwake -m disable 2>/dev/null || true
-sudo shutdown -c 2>/dev/null || true
+write_visible() {
+    printf '%s\n' "$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ] && [ "$TRIM_TEMP_LOGFILE" != "/dev/null" ]; then
+        { printf '%s\n' "$1" >>"${TRIM_TEMP_LOGFILE}"; } 2>/dev/null || true
+    fi
+}
+
+log_msg() {
+    if [ -n "$LOG_FILE" ]; then
+        { printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >>"$LOG_FILE"; } 2>/dev/null || true
+    fi
+}
+
+fail() {
+    log_msg "ERROR: $1"
+    write_visible "AutoPower: $1"
+    exit 1
+}
+
+print_unwritable_hint() {
+    local current_user owner mode q_var
+    current_user="$(id -un 2>/dev/null || echo unknown)"
+    owner="$(stat -c '%U:%G' "$VAR_DIR" 2>/dev/null || echo unknown)"
+    mode="$(stat -c '%a' "$VAR_DIR" 2>/dev/null || echo unknown)"
+    printf -v q_var '%q' "$VAR_DIR"
+    log_msg "ERROR: var dir not writable during uninstall: ${VAR_DIR} (user=${current_user}, owner=${owner}, mode=${mode})"
+    write_visible "AutoPower: 卸载时无法写入运行时数据目录：${VAR_DIR}（当前用户：${current_user}，属主：${owner}，权限：${mode}）。"
+    write_visible "AutoPower: 无法创建卸载标记 ${MARKER}，因此无法在保证 root 执行器安全的前提下完成卸载。"
+    write_visible "AutoPower: 若这是从 1.x（root 版本）升级/迁移而来，请管理员先修复数据目录权限，再重新执行卸载："
+    write_visible "    sudo chown -R ${PKG_USER}:${PKG_GROUP} ${q_var}"
+    write_visible "AutoPower: 或者，如果不再需要自动开关机功能，可先由管理员卸载 root 执行器（在卸载应用之前或之后执行均可）："
+    write_visible "    ${UNINSTALL_CMD}"
+    write_visible "AutoPower: 执行器卸载命令会停止并删除其 systemd 单元、清除 RTC 闹钟，不会删除应用数据。"
+}
+
+print_executor_notice() {
+    printf '%s\n' "AutoPower: 注意：root 执行器（systemd 单元与 /usr/local/lib/autopower）独立于应用安装，卸载应用不会自动移除它。"
+    printf '%s\n' "AutoPower: 为避免仍安装的执行器继续按旧规则关机或设置 RTC 开机，建议管理员在卸载前或卸载后执行："
+    printf '%s\n' "    ${UNINSTALL_CMD}"
+    printf '%s\n' "AutoPower: 该命令仅卸载执行器及其 systemd 单元、清除 RTC 闹钟，不会删除应用数据；可在卸载应用之前或之后执行。"
+}
+
+if [ -z "$VAR_DIR" ]; then
+    write_visible "AutoPower: 卸载回调缺少环境变量 TRIM_PKGVAR，无法写入卸载标记。"
+    print_executor_notice
+    exit 1
+fi
+case "$VAR_DIR" in /*) ;; *) fail "TRIM_PKGVAR 必须是绝对路径：${VAR_DIR}" ;; esac
+
+# 目录存在但不可写：无法创建卸载标记，给出修复/执行器卸载提示并非零退出。
+if [ -e "$VAR_DIR" ] && { [ ! -d "$VAR_DIR" ] || [ ! -w "$VAR_DIR" ] || [ ! -x "$VAR_DIR" ]; }; then
+    print_unwritable_hint
+    exit 1
+fi
+
+# 数据目录不存在：没有数据可删/可留；尽力创建以写入标记，失败时属于 fail-safe 场景
+# （执行器读取不到配置/标记时不会关机，并会尝试清理 RTC），给出提示后继续卸载。
+if [ ! -e "$VAR_DIR" ]; then
+    if ! mkdir -p -- "$VAR_DIR" 2>/dev/null; then
+        write_visible "AutoPower: 卸载时数据目录不存在且无法创建：${VAR_DIR}。没有数据需要删除或保留。"
+        print_executor_notice
+        exit 0
+    fi
+fi
+
+# 实际写入探测，避免只读挂载、ACL 等情况造成误判。
+probe="${VAR_DIR}/.autopower-write-test.$$"
+if ! ( : >"$probe" ) 2>/dev/null; then
+    rm -f -- "$probe" 2>/dev/null || true
+    print_unwritable_hint
+    exit 1
+fi
+rm -f -- "$probe" 2>/dev/null || true
+
+if [ "$(id -u 2>/dev/null || echo '')" = "0" ]; then
+    printf '%s\n' "AutoPower: 警告：卸载回调正以 root 身份运行，预期应为包用户 ${PKG_USER}；将继续执行但不做任何 root 操作。" >&2
+fi
+
+log_msg "uninstall_callback start: version=${APP_VERSION}, action=${ACTION}, user=$(id -un 2>/dev/null || echo unknown), var=${VAR_DIR}"
+
+# 1) 先创建卸载标记（临时文件 + 原子替换；不跟随已有符号链接）。
+if [ -d "$MARKER" ] && [ ! -L "$MARKER" ]; then
+    fail "卸载标记路径异常（是目录）：${MARKER}。请管理员检查后删除再重试卸载。"
+fi
+marker_tmp="${MARKER}.tmp.$$"
+if ! { printf 'uninstalled_at=%s\napp_version=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$APP_VERSION" >"$marker_tmp" && mv -f -- "$marker_tmp" "$MARKER"; } 2>/dev/null; then
+    rm -f -- "$marker_tmp" 2>/dev/null || true
+    fail "无法创建卸载标记：${MARKER}。仍安装的 root 执行器可能继续调度；请管理员先执行卸载命令（${UNINSTALL_CMD}）后重试卸载。"
+fi
+# 再写一次启动日志，确保“标记已创建”这一事实在 delete 清空数据后仍有记录可查。
+log_msg "uninstall marker created: ${MARKER}"
+
+# 2) 按向导处理数据。delete 时保留标记本身，确保仍安装的 root 执行器能识别卸载并清 RTC。
+data_action="kept"
+if [ "$ACTION" = "delete" ]; then
+    failed_entries=""
+    shopt -s dotglob nullglob
+    for entry in "$VAR_DIR"/*; do
+        entry_name="${entry##*/}"
+        [ "$entry_name" = "$MARKER_NAME" ] && continue
+        if ! rm -rf -- "$entry" 2>/dev/null; then
+            failed_entries="${failed_entries}${entry_name} "
+        fi
+    done
+    shopt -u dotglob nullglob
+    if [ -n "$failed_entries" ]; then
+        log_msg "ERROR: delete data partially failed; remaining entries: ${failed_entries}"
+        write_visible "AutoPower: 已写入卸载标记 ${MARKER}，但以下数据未能删除：${failed_entries}"
+        write_visible "AutoPower: 请检查这些文件的所有者/权限；如需彻底删除，请管理员修复权限后手动清理 ${VAR_DIR}（保留卸载标记），或移除整个目录前先卸载 root 执行器。"
+        print_executor_notice
+        exit 1
+    fi
+    data_action="deleted"
+fi
+
+if [ "$data_action" = "deleted" ]; then
+    # delete 成功后不再重建 uninstall.log，保持数据目录中只剩卸载标记，
+    # 与“删除数据”向导选项、README 与向导说明一致（卸载结果仍输出到 stdout/系统日志）。
+    printf '%s\n' "AutoPower: 卸载回调完成：已按向导删除应用数据（仅保留卸载标记 ${MARKER}，供仍安装的 root 执行器停止调度并清除 RTC）。"
+else
+    # 3) 保留数据时记录结果；并提示管理员卸载 root 执行器（可在卸载前或卸载后执行）。
+    log_msg "uninstall_callback done: version=${APP_VERSION}, action=${ACTION}, data=${data_action}, marker=${MARKER}"
+    printf '%s\n' "AutoPower: 卸载回调完成：已按向导保留应用数据，并写入卸载标记 ${MARKER}。"
+fi
+print_executor_notice
 exit 0

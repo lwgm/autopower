@@ -1,5 +1,6 @@
 #!/bin/bash
 
-### This script is called after the user change environment variables in application setting page.
+# AutoPower 2.0 没有向导配置项需要回调处理；规则保存在 TRIM_PKGVAR/setscheduler.json，
+# 由包用户服务写入、root 执行器只读校验。本脚本保持幂等空操作，不执行任何 root 操作。
 
 exit 0

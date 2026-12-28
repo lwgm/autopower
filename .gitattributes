@@ -4,5 +4,22 @@
 # 强制所有服务文件使用 LF
 *.service text eol=lf
 
+# 生命周期脚本 / 入口配置 / 清单等无扩展名文本文件使用 LF
+cmd/* text eol=lf
+wizard/* text eol=lf
+manifest text eol=lf
+app/ui/config text eol=lf
+
+# Python / Web / JSON / 文档 / 工作流也统一使用 LF
+*.py text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.MD text eol=lf
+
 # 其他文本文件也统一用 LF
 * text=auto eol=lf

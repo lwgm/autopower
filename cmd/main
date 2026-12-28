@@ -1,109 +1,417 @@
 #!/bin/bash
+#
+# AutoPower 2.0 生命周期脚本（由 fnOS 以包用户 AutoPower 调用）
+#
+# 仅管理包用户自己的 Python HTTP 服务（autopower_server.py）：
+#   start  : 启动服务并等待 Unix Socket 真正就绪
+#   stop   : 只停止本应用的 Python 服务，不触碰 root 执行器、systemd 单元或 RTC
+#   status : 进程与 Socket 均正常时返回 0，否则返回 3
+#
+# 退出码：0 成功；1 普通失败；status 未运行时返回 3。
+# 本脚本不会执行 sudo / systemctl / rtcwake 等任何 root 操作。
+#
+# 环境变量（由 fnOS 提供，本地测试时可显式设置）：
+#   TRIM_APPDEST 应用安装目录（target），Socket 为 <TRIM_APPDEST>/app.sock
+#   TRIM_PKGVAR  运行时数据目录，存放 app.pid 与 server.log
+#   TRIM_USERNAME 包用户名（默认 AutoPower；仅用于校验运行身份）
+#   TRIM_GROUPNAME 包用户组名（默认与用户名相同；仅用于错误提示）
+#   TRIM_TEMP_LOGFILE 用户可见错误日志（可选）
 
-LOG_FILE="${TRIM_PKGVAR}/info.log"
-PID_FILE="${TRIM_PKGVAR}/app.pid"
+set -u
 
-# write the command to start your program here 
-# CMD="while true; do echo 'Hello World!'; sleep 300; done"
-UPDATE_SH="${TRIM_APPDEST}/server/upholiday.sh"
-CMD="bash $UPDATE_SH; while true; do sleep 172800; bash $UPDATE_SH; done"
+APP_DIR="${TRIM_APPDEST:-}"
+VAR_DIR="${TRIM_PKGVAR:-}"
+SOCKET="${APP_DIR:+${APP_DIR}/app.sock}"
+PID_FILE="${VAR_DIR:+${VAR_DIR}/app.pid}"
+LOG_FILE="${VAR_DIR:+${VAR_DIR}/server.log}"
+SERVER_SCRIPT="${APP_DIR:+${APP_DIR}/server/autopower_server.py}"
+WEB_DIR="${APP_DIR:+${APP_DIR}/www}"
+PYTHON_BIN="/usr/bin/python3"
+
+# 包用户名：fnOS 通过 TRIM_USERNAME 提供；本地测试可显式设置，但任何情况下都拒绝 root。
+PKG_USER="${TRIM_USERNAME:-AutoPower}"
+PKG_GROUP="${TRIM_GROUPNAME:-${PKG_USER}}"
+START_TIMEOUT="${AUTOPOWER_START_TIMEOUT:-15}"
+STOP_TIMEOUT="${AUTOPOWER_STOP_TIMEOUT:-10}"
+LOG_MAX_BYTES="${AUTOPOWER_LOG_MAX_BYTES:-2097152}"
+case "$START_TIMEOUT" in ''|*[!0-9]*) START_TIMEOUT=15 ;; esac
+case "$STOP_TIMEOUT" in ''|*[!0-9]*) STOP_TIMEOUT=10 ;; esac
+case "$LOG_MAX_BYTES" in ''|*[!0-9]*) LOG_MAX_BYTES=2097152 ;; esac
+
+RUNNING_PID=""
+
+# 追加时间戳到 <TRIM_PKGVAR>/server.log（目录不可写时静默跳过，由调用方另行报错）。
 log_msg() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> ${LOG_FILE}
+    local line
+    line="$(date '+%Y-%m-%d %H:%M:%S') - $1"
+    if [ -n "$LOG_FILE" ]; then
+        { printf '%s\n' "$line" >>"$LOG_FILE"; } 2>/dev/null || true
+    fi
 }
 
-start_process() {
-    if status; then
-        return 0
+# 原样输出到 stderr 和 TRIM_TEMP_LOGFILE，便于应用中心向用户展示失败原因。
+# （TRIM_TEMP_LOGFILE 中不额外加前缀，保证 chown 等迁移命令可直接复制执行。）
+write_visible() {
+    printf '%s\n' "$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        { printf '%s\n' "$1" >>"${TRIM_TEMP_LOGFILE}"; } 2>/dev/null || true
     fi
+}
 
-    log_msg "Starting process ..."
-    # run cmd to start process
-    bash -c "${CMD}" >> ${LOG_FILE} 2>&1 &
-    # write pid to pidfile
-    printf "%s" "$!" > ${PID_FILE}
-    # log_msg "CMD = ${CMD}"
-    # log_msg "pid = $!"
+fail() {
+    log_msg "ERROR: $1"
+    write_visible "AutoPower: $1"
+    exit 1
+}
+
+fail_var_not_writable() {
+    local owner mode current_user q_var
+    current_user="$(id -un 2>/dev/null || echo unknown)"
+    owner="$(stat -c '%U:%G' "$VAR_DIR" 2>/dev/null || echo unknown)"
+    mode="$(stat -c '%a' "$VAR_DIR" 2>/dev/null || echo unknown)"
+    printf -v q_var '%q' "$VAR_DIR"
+    log_msg "ERROR: var dir is not writable: ${VAR_DIR} (user=${current_user}, owner=${owner}, mode=${mode})"
+    write_visible "AutoPower: 运行时数据目录不可写：${VAR_DIR}（当前用户：${current_user}，属主：${owner}，权限：${mode}）。"
+    write_visible "AutoPower: 如果这是从 1.x（root 版本）升级或迁移而来，旧数据目录通常仍属于 root（如 root:root 770），新的包用户 ${PKG_USER} 无法读写。"
+    write_visible "AutoPower: 请管理员登录 NAS 执行以下命令修复权限后重试："
+    write_visible "    sudo chown -R ${PKG_USER}:${PKG_GROUP} ${q_var}"
+    write_visible "AutoPower: 该命令只调整应用数据目录的所有者，不会删除规则、节假日缓存或日志。"
+    exit 1
+}
+
+# 校验运行身份：必须是非 root 的包用户，避免以 root 或错误用户启动服务。
+check_identity() {
+    local run_uid run_user
+    run_uid="$(id -u 2>/dev/null || echo '')"
+    run_user="$(id -un 2>/dev/null || echo unknown)"
+    if [ "$run_uid" = "0" ]; then
+        fail "AutoPower 服务必须以包用户 ${PKG_USER} 运行，拒绝以 root 启动或停止；请通过 fnOS 应用中心操作。"
+    fi
+    if [ "$run_user" != "$PKG_USER" ]; then
+        fail "AutoPower 服务必须以包用户 ${PKG_USER} 运行（当前用户：${run_user}，UID：${run_uid:-unknown}）。请通过 fnOS 应用中心操作，或以 ${PKG_USER} 身份执行。"
+    fi
+}
+
+require_env() {
+    local missing=""
+    [ -n "$APP_DIR" ] || missing="${missing} TRIM_APPDEST"
+    [ -n "$VAR_DIR" ] || missing="${missing} TRIM_PKGVAR"
+    if [ -n "$missing" ]; then
+        fail "缺少环境变量:${missing}。请通过 fnOS 应用中心启动/停止 AutoPower，不要直接运行本脚本。"
+    fi
+    case "$APP_DIR" in /*) ;; *) fail "TRIM_APPDEST 必须是绝对路径：${APP_DIR}" ;; esac
+    case "$VAR_DIR" in /*) ;; *) fail "TRIM_PKGVAR 必须是绝对路径：${VAR_DIR}" ;; esac
+}
+
+# 准备并校验运行时目录：必须存在（或可创建）且包用户可写，否则给出迁移 chown 提示。
+prepare_runtime() {
+    local probe
+    check_identity
+    require_env
+    if [ ! -d "$APP_DIR" ]; then
+        fail "应用安装目录不存在：${APP_DIR}。请重新安装 AutoPower。"
+    fi
+    if [ ! -e "$VAR_DIR" ]; then
+        if ! mkdir -p -- "$VAR_DIR" 2>/dev/null; then
+            fail_var_not_writable
+        fi
+    fi
+    if [ ! -d "$VAR_DIR" ] || [ ! -w "$VAR_DIR" ] || [ ! -x "$VAR_DIR" ]; then
+        fail_var_not_writable
+    fi
+    # 实际写入探测，避免只读挂载、ACL 等情况造成误判。
+    probe="${VAR_DIR}/.autopower-write-test.$$"
+    if ! ( : >"$probe" ) 2>/dev/null; then
+        rm -f -- "$probe" 2>/dev/null || true
+        fail_var_not_writable
+    fi
+    rm -f -- "$probe" 2>/dev/null || true
+}
+
+# 读取 PID 文件；内容必须是纯数字，否则返回非零。
+read_pid() {
+    local raw=""
+    [ -r "$PID_FILE" ] || return 1
+    raw="$(head -n 1 -- "$PID_FILE" 2>/dev/null | tr -d '[:space:]')"
+    case "$raw" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    if [ "${#raw}" -gt 10 ]; then
+        return 1
+    fi
+    printf '%s' "$raw"
     return 0
 }
 
-stop_process() {
-    log_msg "Stopping process ..."
+# 校验 PID 是否是本应用、当前包用户的 autopower_server.py 进程。
+# 通过 /proc/<pid>/cmdline 同时核对脚本路径与 --socket 参数，避免 PID 复用后误杀。
+pid_matches_server() {
+    local pid="$1" cmdline owner state
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -d "/proc/${pid}" ] || return 1
+    [ -r "/proc/${pid}/cmdline" ] || return 1
 
-    if [ -r "${PID_FILE}" ]; then
-        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
-        
-        log_msg "pid=${pid}"
-        if ! check_process "${pid}"; then
-            # process not exist, delete pidfile
-            rm -f "${PID_FILE}"
-            log_msg "remove pid file 1"
-            return
-        fi
+    owner="$(stat -c '%u' "/proc/${pid}" 2>/dev/null || echo '')"
+    [ "$owner" = "$(id -u)" ] || return 1
 
-        log_msg "send TERM signal to PID:${pid}..."
-        kill -TERM ${pid} >> ${LOG_FILE} 2>&1
+    # 排除僵尸进程（cmdline 为空，且 state 为 Z）。
+    state="$(awk '/^State:/ {print $2; exit}' "/proc/${pid}/status" 2>/dev/null || true)"
+    [ "$state" != "Z" ] || return 1
 
-        local count=0
-        while check_process "${pid}" && [ $count -lt 10 ]; do
-            sleep 1
-            count=$((count + 1))
-            log_msg "waiting process terminal... (${count}s/10s)"
-        done
+    cmdline="$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true)"
+    case "$cmdline" in
+        *"${APP_DIR}/server/autopower_server.py"*) ;;
+        *) return 1 ;;
+    esac
+    case "$cmdline" in
+        *"--socket ${SOCKET}"*) ;;
+        *) return 1 ;;
+    esac
 
-        if check_process "${pid}"; then
-            log_msg "send KILL signal to PID:${pid}..."
-            kill -KILL "${pid}"
-            sleep 1
-            rm -f "${PID_FILE}"
-        else
-            log_msg "process killed... "
-        fi
-    fi
-
+    kill -0 "$pid" 2>/dev/null || return 1
     return 0
 }
 
-check_process() {
-    local pid=$1
-    if kill -0 "${pid}" 2>/dev/null; then
-        return 0  # process exist
-    else
-        return 1  # process not exist
-    fi
-}
-
-status() {
-    if [ -f "${PID_FILE}" ]; then
-        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
-        if check_process "${pid}"; then
+# 查找正在运行的受管进程；无效或陈旧的 PID 文件会被安全清理（不会杀任何进程）。
+lookup_running_pid() {
+    local pid=""
+    RUNNING_PID=""
+    if pid="$(read_pid)"; then
+        if pid_matches_server "$pid"; then
+            RUNNING_PID="$pid"
             return 0
-        else
-            # Process is not running but pidfile exists - clean it up
-            rm -f "${PID_FILE}"
-        fi    
+        fi
     fi
-
+    if [ -e "$PID_FILE" ] || [ -L "$PID_FILE" ]; then
+        rm -f -- "$PID_FILE" 2>/dev/null || true
+    fi
     return 1
 }
 
-case $1 in
-start)
-    # run start command. exit 0 if success, exit 1 if failed
-    start_process
-    ;;
-stop)
-    # run stop command. exit 0 if success, exit 1 if failed
-    stop_process
-    ;;
-status)
-    # check application status command. exit 0 if running, exit 3 if not running
-    if status; then 
-        exit 0
-    else 
-        exit 3
+# 清理陈旧 Socket（仅在确认没有受管进程运行时调用）。
+cleanup_socket() {
+    if [ -e "$SOCKET" ] || [ -L "$SOCKET" ]; then
+        if [ -d "$SOCKET" ] && [ ! -L "$SOCKET" ]; then
+            fail "Socket 路径被目录占用，无法清理：${SOCKET}"
+        fi
+        if ! rm -f -- "$SOCKET" 2>/dev/null; then
+            fail "无法清理旧 Socket 文件：${SOCKET}"
+        fi
     fi
-    ;;
-*)
-    exit 1
-    ;;
+}
+
+# 真正连接一次 Unix Socket，确保服务已经 listen（文件存在不等于可连接）。
+socket_probe() {
+    local sock="$1"
+    "$PYTHON_BIN" -I -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1.0)
+try:
+    s.connect(sys.argv[1])
+finally:
+    s.close()' "$sock" >/dev/null 2>&1
+}
+
+# 等待指定 PID 的 Socket 就绪；期间若进程退出则立即失败。
+wait_ready() {
+    local pid="$1" timeout="${2:-15}" started=$SECONDS
+    while [ $((SECONDS - started)) -lt "$timeout" ]; do
+        pid_matches_server "$pid" || return 1
+        if [ -S "$SOCKET" ] && socket_probe "$SOCKET"; then
+            pid_matches_server "$pid" || return 1
+            return 0
+        fi
+        sleep 0.2
+    done
+    if pid_matches_server "$pid" && [ -S "$SOCKET" ] && socket_probe "$SOCKET"; then
+        pid_matches_server "$pid"
+        return $?
+    fi
+    return 1
+}
+
+# 只终止经 /proc/<pid>/cmdline 校验的受管进程：先 SIGTERM，超时后 SIGKILL。
+terminate_pid() {
+    local pid="$1" timeout="${2:-10}" started=$SECONDS kill_started
+    # 进程可能在校验后、发信号前已经退出；此时视为已停止（由调用方清理 PID/Socket）。
+    pid_matches_server "$pid" || return 0
+    if ! kill -TERM "$pid" 2>/dev/null; then
+        pid_matches_server "$pid" || return 0
+        return 1
+    fi
+    while pid_matches_server "$pid" && [ $((SECONDS - started)) -lt "$timeout" ]; do
+        sleep 0.2
+    done
+    if pid_matches_server "$pid"; then
+        log_msg "WARNING: pid=${pid} did not exit within ${timeout}s after SIGTERM; sending SIGKILL"
+        kill -KILL "$pid" 2>/dev/null || true
+        kill_started=$SECONDS
+        while pid_matches_server "$pid" && [ $((SECONDS - kill_started)) -lt 3 ]; do
+            sleep 0.2
+        done
+    fi
+    if pid_matches_server "$pid"; then
+        return 1
+    fi
+    return 0
+}
+
+print_log_tail() {
+    local line
+    [ -r "$LOG_FILE" ] || return 0
+    write_visible "AutoPower: 最近的服务日志（${LOG_FILE}）："
+    while IFS= read -r line; do
+        write_visible "    ${line}"
+    done < <(tail -n 15 -- "$LOG_FILE" 2>/dev/null || true)
+}
+
+# 简单日志轮转：server.log 超过阈值（默认 2 MiB）时，在下次启动前把它移到
+# server.log.1（只保留一份旧日志），避免长期运行无限增长。运行中的服务仍持有
+# 旧文件句柄，直到停止；新启动的服务写入新的 server.log。
+rotate_log_if_needed() {
+    local size
+    [ -f "$LOG_FILE" ] || return 0
+    size="$(wc -c <"$LOG_FILE" 2>/dev/null | tr -d '[:space:]')"
+    case "$size" in ''|*[!0-9]*) return 0 ;; esac
+    if [ "$size" -gt "$LOG_MAX_BYTES" ]; then
+        if mv -f -- "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null; then
+            log_msg "Rotated server.log: previous size=${size} bytes, threshold=${LOG_MAX_BYTES} bytes, backup=${LOG_FILE}.1"
+        fi
+    fi
+}
+
+start_service() {
+    local existing_pid="" pid="" pid_tmp=""
+
+    if [ ! -x "$PYTHON_BIN" ]; then
+        fail "找不到可执行的 Python 解释器：${PYTHON_BIN}。AutoPower 需要 fnOS 自带的 /usr/bin/python3。"
+    fi
+    if [ ! -f "$SERVER_SCRIPT" ]; then
+        fail "服务端脚本不存在：${SERVER_SCRIPT}。应用文件可能不完整，请重新安装 AutoPower。"
+    fi
+    if [ ! -d "$WEB_DIR" ]; then
+        fail "前端静态目录不存在：${WEB_DIR}。应用文件可能不完整，请重新安装 AutoPower。"
+    fi
+
+    if lookup_running_pid; then
+        existing_pid="$RUNNING_PID"
+        if [ -S "$SOCKET" ] && socket_probe "$SOCKET"; then
+            log_msg "Service already running (pid=${existing_pid}); socket=${SOCKET}"
+            return 0
+        fi
+        log_msg "Process ${existing_pid} is alive but socket is not ready; waiting up to ${START_TIMEOUT}s ..."
+        if wait_ready "$existing_pid" "$START_TIMEOUT"; then
+            log_msg "Service is ready (pid=${existing_pid}); socket=${SOCKET}"
+            return 0
+        fi
+        # 已确认是本应用的服务进程但长期不可用：先终止再重新启动（不触碰其他进程）。
+        log_msg "WARNING: existing process ${existing_pid} did not become ready; terminating before restart"
+        if ! terminate_pid "$existing_pid" "$STOP_TIMEOUT"; then
+            fail "检测到 AutoPower 服务进程 PID ${existing_pid}，但 Socket 未就绪且无法终止该进程；请查看日志 ${LOG_FILE}。"
+        fi
+        rm -f -- "$PID_FILE" 2>/dev/null || true
+        cleanup_socket
+    fi
+
+    rotate_log_if_needed
+    if ! { : >>"$LOG_FILE"; } 2>/dev/null; then
+        fail "无法写入服务日志：${LOG_FILE}。请检查该文件的所有者与权限（应为包用户 ${PKG_USER} 可写）后重试。"
+    fi
+
+    cleanup_socket
+    rm -f -- "$PID_FILE" 2>/dev/null || true
+
+    log_msg "Starting autopower_server.py (user=$(id -un 2>/dev/null || echo unknown), app=${APP_DIR}, var=${VAR_DIR}, socket=${SOCKET})"
+    if command -v nohup >/dev/null 2>&1; then
+        nohup "$PYTHON_BIN" -I "$SERVER_SCRIPT" \
+            --socket "$SOCKET" \
+            --app-dir "$APP_DIR" \
+            --var-dir "$VAR_DIR" \
+            --web-dir "$WEB_DIR" \
+            >>"$LOG_FILE" 2>&1 </dev/null &
+    else
+        "$PYTHON_BIN" -I "$SERVER_SCRIPT" \
+            --socket "$SOCKET" \
+            --app-dir "$APP_DIR" \
+            --var-dir "$VAR_DIR" \
+            --web-dir "$WEB_DIR" \
+            >>"$LOG_FILE" 2>&1 </dev/null &
+    fi
+    pid=$!
+
+    pid_tmp="${PID_FILE}.tmp.$$"
+    if ! { printf '%s\n' "$pid" >"$pid_tmp" && mv -f -- "$pid_tmp" "$PID_FILE"; } 2>/dev/null; then
+        rm -f -- "$pid_tmp" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        log_msg "ERROR: failed to write PID file: ${PID_FILE}"
+        fail "无法写入 PID 文件：${PID_FILE}"
+    fi
+
+    if wait_ready "$pid" "$START_TIMEOUT"; then
+        log_msg "Started autopower_server.py (pid=${pid}); socket=${SOCKET}; log=${LOG_FILE}"
+        return 0
+    fi
+
+    # 启动失败：仅终止本次启动的 PID，清理 PID/Socket，回显日志尾部并返回非零。
+    log_msg "ERROR: autopower_server.py (pid=${pid}) did not become ready within ${START_TIMEOUT}s; socket=${SOCKET}"
+    terminate_pid "$pid" 5 || true
+    wait "$pid" 2>/dev/null || true
+    rm -f -- "$PID_FILE" "$SOCKET" 2>/dev/null || true
+    print_log_tail
+    fail "服务启动失败：autopower_server.py 未在 ${START_TIMEOUT} 秒内让 Socket 就绪（${SOCKET}）。请查看日志：${LOG_FILE}"
+}
+
+stop_service() {
+    local pid=""
+    if lookup_running_pid; then
+        pid="$RUNNING_PID"
+        log_msg "Stopping autopower_server.py (pid=${pid}) ..."
+        if ! terminate_pid "$pid" "$STOP_TIMEOUT"; then
+            fail "无法停止 AutoPower 服务进程 PID ${pid}；请检查进程权限或日志 ${LOG_FILE}。"
+        fi
+        rm -f -- "$PID_FILE" 2>/dev/null || true
+        cleanup_socket
+        log_msg "Stopped autopower_server.py (pid=${pid})"
+    else
+        cleanup_socket
+        log_msg "Service is not running; cleaned stale pid/socket if any"
+    fi
+    return 0
+}
+
+status_service() {
+    if lookup_running_pid; then
+        # 进程存活且 Socket 文件存在还不够：必须能真正连接，避免服务卡死时仍显示运行中。
+        if [ -S "$SOCKET" ] && socket_probe "$SOCKET"; then
+            return 0
+        fi
+        return 3
+    fi
+    cleanup_socket
+    return 3
+}
+
+case "${1:-}" in
+    start)
+        prepare_runtime
+        start_service
+        exit $?
+        ;;
+    stop)
+        prepare_runtime
+        stop_service
+        exit $?
+        ;;
+    status)
+        prepare_runtime
+        status_service
+        exit $?
+        ;;
+    *)
+        write_visible "AutoPower: 用法：$0 {start|stop|status}"
+        exit 1
+        ;;
 esac

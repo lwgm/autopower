@@ -1,5 +1,6 @@
 #!/bin/bash
 
-### This script is called before the user change environment variables in application setting page.
+# AutoPower 2.0 没有需要 root 或环境变量迁移的应用配置项；
+# 调度规则通过 Web 页面写入运行时数据目录，因此配置变更前后无需额外处理。
 
 exit 0

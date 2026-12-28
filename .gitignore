@@ -1,1 +1,30 @@
+# 打包产物
 *.fpk
+dist/
+build/
+.fnpack-bin/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 前端 / 浏览器测试产物
+.playwright-cli/
+test-results/
+playwright-report/
+node_modules/
+
+# 本地运行时文件（cmd/main 本地测试会在应用目录生成 app.sock）
+*.sock
+*.pid
+*.log
+*.log.*
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

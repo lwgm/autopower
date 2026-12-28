@@ -5,10 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>自动电源计划</title>
+    <link rel="icon" type="image/png" href="./favicon.png" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div id="app" class="page">
+    <div id="app" class="page" v-cloak>
       <main class="panel">
         <header class="panel-header">
           <div class="header-top">
@@ -50,120 +51,263 @@
               </span>
             </button>
           </div>
-          <p>按时间条件配置开关机策略。每次修改后，点击“应用”保存。</p>
+          <p>按时间条件配置开机与关机策略。每次修改后，点击“应用”保存。</p>
+        </header>
+
+        <section class="state-view" v-if="!loaded && initialLoading" aria-live="polite" aria-busy="true">
+          <span class="spinner" aria-hidden="true"></span>
+          <div class="state-body">
+            <strong>正在加载配置…</strong>
+            <p>正在读取当前规则、节假日数据与执行器状态。</p>
+          </div>
+        </section>
+
+        <section class="state-view error-view" v-else-if="!loaded" role="alert">
+          <span class="state-icon" aria-hidden="true">!</span>
+          <div class="state-body">
+            <strong>加载配置失败</strong>
+            <p>{{ loadError || '无法读取当前配置，请稍后重试。' }}</p>
+            <p class="state-hint">请确认应用服务已启动、当前账号为管理员，并通过 fnOS 统一网关访问本应用。</p>
+            <button type="button" class="add-btn retry-btn" :disabled="initialLoading" @click="loadState()">
+              {{ initialLoading ? '加载中…' : '重试' }}
+            </button>
+          </div>
+        </section>
+
+        <div class="panel-body" v-else>
           <div class="feature-box" aria-label="功能设置">
             <div class="feature-row">
               <label class="toggle-switch">
-                <input type="checkbox" v-model="featureEnabled" @change="onFeatureEnabledChanged" />
+                <input type="checkbox" v-model="featureEnabled" :disabled="loading" />
                 <span class="toggle-track" aria-hidden="true">
                   <span class="toggle-thumb"></span>
                 </span>
                 <span class="toggle-text">功能使能</span>
               </label>
 
-              <div class="feature-runtime" aria-label="运行状态">
+              <div class="feature-runtime" aria-label="运行状态" aria-live="polite">
                 <div class="runtime-main">
-                  <span :class="['runtime-dot', featureStatusClass]" aria-hidden="true"></span>
-                  <span class="runtime-text">{{ featureStatusText }}</span>
+                  <span :class="['runtime-dot', runtimeInfo.className]" aria-hidden="true"></span>
+                  <span class="runtime-text">{{ runtimeInfo.text }}</span>
                 </div>
-                <div class="runtime-time">最后更新时间：{{ lastStatusUpdate }}</div>
+                <div class="runtime-time">状态时间：{{ serverTimeText }}</div>
+                <div class="runtime-time dirty-flag" v-if="isDirty">有未应用的修改</div>
               </div>
             </div>
+
             <div class="feature-note-row">
               <div class="feature-note-text">
-                <span>关闭后所有开关机任务都会取消，软件停止运行。开启后按当前规则执行。</span>
-                <span>工作日、周末和单独的每天的设置都存在时，以单独设置的为准。</span>
+                <span>关闭并应用后，系统执行器不会再按计划自动开关机；开启并应用后按当前规则执行。</span>
+                <span>修改仅保存在本地，点击“应用”后统一保存；功能关闭时也可保存规则。</span>
+                <span>{{ holidayInfoText }}</span>
               </div>
-              <div class="next-time-box" aria-label="下次执行时间">
-                <span>下一次关机时间 {{ nextPowerOffTime || '--' }}</span>                
-                <span>上一次开机时间 {{ nextPowerOnTime || '--' }}</span>
-              </div>
-            </div>
-          </div>
-        </header>
-
-        <section class="rules" aria-label="规则列表">
-          <p class="empty-tip" v-if="rules.length === 0">暂无规则，点击下方“添加”创建一条规则。</p>
-          <article class="rule-row" v-for="(rule, index) in rules" :key="rule.id">
-            <div class="field" @click.stop>
-              <label>日期类型 (可多选)</label>
-              <div class="multi-select">
-                <button
-                  type="button"
-                  class="multi-select-trigger"
-                  :disabled="loading || !featureEnabled"
-                  @click="toggleRuleDayDropdown(rule.id)"
-                  :aria-expanded="activeRuleDropdownId === rule.id"
-                >
-                  <span :class="['multi-select-value', rule.dayTypes.length ? '' : 'placeholder']">
-                    {{ getRuleDayTypesText(rule) }}
-                  </span>
-                  <span :class="['multi-select-arrow', activeRuleDropdownId === rule.id ? 'open' : '']">▾</span>
-                </button>
-
-                <div
-                  v-if="activeRuleDropdownId === rule.id && featureEnabled && !loading"
-                  class="multi-select-menu"
-                  role="listbox"
-                  aria-multiselectable="true"
-                >
-                  <label v-for="item in dayOptions" :key="item.value" class="dropdown-item" @click.stop>
-                    <input
-                      type="checkbox"
-                      :value="item.value"
-                      v-model="rule.dayTypes"
-                      @change="onRuleDayTypesChanged(index)"
-                    />
-                    <span>{{ item.label }}</span>
-                  </label>
-                </div>
+              <div class="next-time-box" aria-label="执行时间">
+                <span>下一次关机时间 {{ displayTime(nextOff) }}</span>
+                <span>下一次开机时间 {{ displayTime(nextOn) }}</span>
+                <span>上一次开机时间 {{ displayTime(lastOn) }}</span>
               </div>
             </div>
 
-            <div class="field">
-              <label :for="`action-${rule.id}`">动作</label>
-              <select :id="`action-${rule.id}`" v-model="rule.powerAction" @change="onPairFieldChanged(index)">
-                <option v-for="item in actionOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
-              </select>
-            </div>
-
-            <div class="field time-field">
-              <label :for="`hour-${rule.id}`">时间 (24小时制)</label>
-              <div class="time-picker">
-                <select :id="`hour-${rule.id}`" v-model="rule.hour" @change="onFieldChanged">
-                  <option v-for="item in hourOptions" :key="item" :value="item">{{ item }}</option>
-                </select>
-                <span class="time-sep">:</span>
-                <select :id="`minute-${rule.id}`" v-model="rule.minute" @change="onFieldChanged">
-                  <option v-for="item in minuteOptions" :key="item" :value="item">{{ item }}</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="row-actions" aria-label="行操作">
+            <p class="holiday-warning" v-if="holidayWarning" role="alert">
+              <strong>节假日数据告警：</strong>{{ holidayWarning }}
+            </p>
+            <p class="sync-notice" v-if="syncNotice" :class="syncState" role="status">
+              <span>{{ syncNotice }}</span>
               <button
+                v-if="syncState === 'waiting' || syncState === 'timeout'"
                 type="button"
-                class="icon-btn remove"
-                @click="removeRule(index)"
-                title="删除当前行"
+                class="link-btn"
+                :disabled="loading || refreshing"
+                @click="refreshState()"
               >
-                -
+                {{ refreshing ? '刷新中…' : '立即刷新' }}
+              </button>
+            </p>
+          </div>
+
+          <section class="executor-alert" v-if="executorAlert" role="alert" aria-label="执行器告警">
+            <div class="executor-alert-head">
+              <h2>{{ executorAlert.title }}</h2>
+              <button type="button" class="ghost-btn" :disabled="loading || refreshing" @click="refreshState()">
+                {{ refreshing ? '刷新中…' : '刷新' }}
               </button>
             </div>
-          </article>
-        </section>
+            <p class="executor-alert-desc">{{ executorAlert.summary }}</p>
+            <ul class="executor-facts">
+              <li>已安装版本：{{ executor.installed ? (executor.version || '未知') : '未安装' }}</li>
+              <li>期望版本：{{ executor.expected_version || '--' }}</li>
+              <li>最近检查：{{ executor.last_tick || '--' }}</li>
+              <li>最近结果：{{ lastResultText }}</li>
+            </ul>
+            <p class="executor-alert-msg" v-if="executor.message">{{ executor.message }}</p>
+            <div class="executor-warnings" v-if="executor.warnings.length">
+              <strong>执行器警告（{{ executor.warnings.length }} 条）：</strong>
+              <ul>
+                <li v-for="(warning, warningIndex) in executor.warnings" :key="warningIndex">{{ warning }}</li>
+              </ul>
+            </div>
+            <p class="executor-legacy" v-if="executor.legacy_units">
+              <strong>检测到旧版 systemd 单元：</strong>autopoweron.service 或 autopoweroff.service
+              仍存在。部署新执行器时会尝试停止并清理旧单元；如仍存在，请手动检查 /etc/systemd/system。
+            </p>
+            <div class="command-section" v-if="executor.deploy_command">
+              <div class="command-head">
+                <span class="command-label">部署 / 更新命令（需以 root 身份在 fnOS 终端执行）</span>
+                <button type="button" class="ghost-btn small" @click="copyText(executor.deploy_command, 'deploy')">
+                  {{ copyState.deploy === 'ok' ? '已复制' : copyState.deploy === 'fail' ? '复制失败' : '复制' }}
+                </button>
+              </div>
+              <pre class="command-block"><code>{{ executor.deploy_command }}</code></pre>
+            </div>
+            <details class="uninstall-details" v-if="executor.uninstall_command">
+              <summary>卸载执行器命令（点击展开）</summary>
+              <div class="command-section">
+                <div class="command-head">
+                  <span class="command-label">卸载命令（移除 root 执行器及其 systemd 单元，不删除应用配置与节假日数据）</span>
+                  <button type="button" class="ghost-btn small" @click="copyText(executor.uninstall_command, 'uninstall')">
+                    {{ copyState.uninstall === 'ok' ? '已复制' : copyState.uninstall === 'fail' ? '复制失败' : '复制' }}
+                  </button>
+                </div>
+                <pre class="command-block"><code>{{ executor.uninstall_command }}</code></pre>
+              </div>
+            </details>
+          </section>
 
-        <footer class="panel-footer">
-          <p class="message" :class="{ show: Boolean(messageText) }">{{ messageText }}</p>
-          <div class="footer-actions" aria-label="底部操作">
-            <span class="tooltip-wrap" :data-tooltip="addButtonTooltip()">
-              <button type="button" class="add-btn" :disabled="loading || !featureEnabled" @click="addRule()">添加</button>
-            </span>
-            <span class="tooltip-wrap" :data-tooltip="applyButtonTooltip()">
-              <button type="button" class="apply-btn" :disabled="loading || !featureEnabled || !isDirty" @click="applyChanges">{{ loading ? '应用中...' : '应用' }}</button>
-            </span>
-          </div>
-        </footer>
+          <section
+            class="executor-ok"
+            v-else
+            :class="{ 'has-warnings': executor.warnings.length > 0 }"
+            aria-label="执行器状态"
+          >
+            <div class="executor-ok-line">
+              <span class="runtime-dot running" aria-hidden="true"></span>
+              <span>执行器 {{ executor.version || '--' }} 运行正常</span>
+              <span class="executor-ok-meta">最近检查 {{ executor.last_tick || '--' }} · 结果 {{ lastResultText }}</span>
+            </div>
+            <div class="executor-warnings" v-if="executor.warnings.length" role="status">
+              <strong>执行器警告（{{ executor.warnings.length }} 条）：</strong>
+              <ul>
+                <li v-for="(warning, warningIndex) in executor.warnings" :key="warningIndex">{{ warning }}</li>
+              </ul>
+            </div>
+          </section>
+
+          <section class="rules" aria-label="规则列表">
+            <p class="rules-hint">
+              “法定节假日跳过”仅跳过法定节假日，普通周末由日期类型控制；调休补班日不跳过。同一星期几与同一动作只能配置一条规则。未来
+              32 天内所需年份的节假日数据缺失时会在上方告警，相关日期可能无法跳过。
+            </p>
+            <p class="empty-tip" v-if="rules.length === 0">暂无规则，点击下方“添加”创建一条规则。</p>
+            <article class="rule-row" v-for="(rule, index) in rules" :key="rule.id" :aria-label="'规则 ' + (index + 1)">
+              <div class="field" @click.stop>
+                <label>日期类型 (可多选)</label>
+                <div class="multi-select">
+                  <button
+                    type="button"
+                    class="multi-select-trigger"
+                    :disabled="loading"
+                    @click="toggleRuleDayDropdown(rule.id)"
+                    :aria-expanded="activeRuleDropdownId === rule.id"
+                    aria-haspopup="listbox"
+                  >
+                    <span :class="['multi-select-value', rule.dayTypes.length ? '' : 'placeholder']">
+                      {{ getRuleDayTypesText(rule) }}
+                    </span>
+                    <span :class="['multi-select-arrow', activeRuleDropdownId === rule.id ? 'open' : '']" aria-hidden="true">▾</span>
+                  </button>
+
+                  <div
+                    v-if="activeRuleDropdownId === rule.id && !loading"
+                    class="multi-select-menu"
+                    role="listbox"
+                    aria-multiselectable="true"
+                  >
+                    <label v-for="item in dayOptions" :key="item.value" class="dropdown-item" @click.stop>
+                      <input
+                        type="checkbox"
+                        :value="item.value"
+                        v-model="rule.dayTypes"
+                        @change="onRuleDayTypesChanged(index)"
+                      />
+                      <span>{{ item.label }}</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label :for="`action-${rule.id}`">动作</label>
+                <select
+                  :id="`action-${rule.id}`"
+                  :value="rule.powerAction"
+                  :disabled="loading"
+                  @change="onActionChanged(index, $event)"
+                >
+                  <option v-for="item in actionOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+                </select>
+              </div>
+
+              <div class="field time-field">
+                <label :for="`hour-${rule.id}`">时间 (24小时制)</label>
+                <div class="time-picker">
+                  <select :id="`hour-${rule.id}`" v-model="rule.hour" :disabled="loading">
+                    <option v-for="item in hourOptions" :key="item" :value="item">{{ item }}</option>
+                  </select>
+                  <span class="time-sep" aria-hidden="true">:</span>
+                  <select v-model="rule.minute" :disabled="loading" :aria-label="`第 ${index + 1} 条规则的分钟`">
+                    <option v-for="item in minuteOptions" :key="item" :value="item">{{ item }}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field holiday-field">
+                <span class="field-label">节假日</span>
+                <label class="toggle-switch rule-toggle" :title="holidayToggleTitle">
+                  <input
+                    type="checkbox"
+                    v-model="rule.skipHolidays"
+                    :disabled="loading"
+                    :aria-label="`第 ${index + 1} 条规则：法定节假日跳过`"
+                  />
+                  <span class="toggle-track" aria-hidden="true">
+                    <span class="toggle-thumb"></span>
+                  </span>
+                  <span class="toggle-text">法定节假日跳过</span>
+                </label>
+              </div>
+
+              <div class="row-actions" aria-label="行操作">
+                <button
+                  type="button"
+                  class="icon-btn remove"
+                  :disabled="loading"
+                  :aria-label="`删除第 ${index + 1} 条规则`"
+                  title="删除当前行"
+                  @click="removeRule(index)"
+                >
+                  −
+                </button>
+              </div>
+            </article>
+          </section>
+
+          <footer class="panel-footer">
+            <div class="footer-messages" aria-live="polite">
+              <p class="message error" v-if="errorText" role="alert">{{ errorText }}</p>
+              <p class="message" :class="{ show: Boolean(messageText) }">{{ messageText }}</p>
+            </div>
+            <div class="footer-actions" aria-label="底部操作">
+              <span class="tooltip-wrap" :data-tooltip="addButtonTooltip()">
+                <button type="button" class="add-btn" :disabled="loading" @click="addRule()">添加</button>
+              </span>
+              <span class="tooltip-wrap" :data-tooltip="applyButtonTooltip()">
+                <button type="button" class="apply-btn" :disabled="loading || !isDirty" @click="applyChanges()">
+                  {{ loading ? '应用中…' : '应用' }}
+                </button>
+              </span>
+            </div>
+          </footer>
+        </div>
       </main>
     </div>
 

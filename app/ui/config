@@ -5,8 +5,13 @@
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "",
-            "url": "/cgi/ThirdParty/AutoPower/index.cgi/",
-            "allUsers": false
+            "gatewayPrefix": "/app/AutoPower",
+            "gatewaySocket": "app.sock",
+            "url": "/app/AutoPower",
+            "allUsers": false,
+            "control": {
+                "accessPerm": "readonly"
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 #!/bin/bash
 
-### This script is called before the user upgrades the application.
+# AutoPower 2.0 升级前脚本（fnOS 以包用户调用）。
+# 升级不做任何 root 操作；数据目录权限检查、卸载标记清理与升级日志在 upgrade_callback 中完成。
+# root 执行器不随应用升级，由管理员根据 Web 页面提示重新部署。
 
 exit 0
