@@ -1207,7 +1207,7 @@ class StateTests(ServerTestBase):
             f"{shlex.quote(str(self.app_dir / 'server' / 'autopower_executor.py'))} "
             f"{shlex.quote(lib)}/ && "
             f"sudo /usr/bin/python3 -I {shlex.quote(lib + '/autopower_executor.py')} "
-            f"install --var-dir {shlex.quote(str(self.var_dir))}"
+            f"install --var-dir {shlex.quote(os.path.realpath(self.var_dir))}"
         )
         expected_uninstall = (
             f"sudo /usr/bin/python3 -I {shlex.quote(lib + '/autopower_executor.py')} uninstall"

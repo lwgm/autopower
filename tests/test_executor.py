@@ -498,7 +498,7 @@ class TestInputSafety(unittest.TestCase):
         h = Harness(self)
         h.write_config()
         h.write_holiday()
-        target = str(h.var_dir / "setscheduler.json")
+        target = os.path.realpath(str(h.var_dir / "setscheduler.json"))
         wanted = os.path.normcase(os.path.abspath(target))
         real_lstat = os.lstat
 

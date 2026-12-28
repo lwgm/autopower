@@ -196,6 +196,26 @@ def _same_path(first: Path | str, second: Path | str) -> bool:
     return _norm(first) == _norm(second)
 
 
+def _path_contains_symlink(path: Path | str) -> bool:
+    """Check path components without confusing Windows 8.3 short aliases."""
+
+    parts = Path(os.path.normpath(os.path.abspath(os.fspath(path)))).parts
+    if not parts:
+        return False
+    current = Path(parts[0])
+    try:
+        if current.is_symlink():
+            return True
+        for part in parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                return True
+    except OSError:
+        # If a component cannot be inspected, fail closed like a symlink.
+        return True
+    return False
+
+
 def _is_ancestor(parent: Path | str, child: Path | str) -> bool:
     try:
         parent_norm = _norm(parent)
@@ -402,12 +422,23 @@ class Executor:
         real = os.path.realpath(normalized)
 
         if for_install:
-            if os.path.normcase(real) != os.path.normcase(normalized):
+            if not os.path.isdir(normalized):
+                raise ExecutorError(f"--var-dir 目录不存在：{raw}")
+            if _path_contains_symlink(normalized):
                 raise ExecutorError(
                     "--var-dir 不允许是符号链接或包含符号链接"
                 )
-            if not os.path.isdir(real):
-                raise ExecutorError(f"--var-dir 目录不存在：{raw}")
+            # Windows 8.3 short paths (RUNNER~1) resolve to a different spelling
+            # in realpath although they are the same directory.  Reject only a
+            # real alias/symlink; a genuine symlink was already caught above.
+            try:
+                same_directory = os.path.samefile(normalized, real)
+            except OSError:
+                same_directory = False
+            if not same_directory:
+                raise ExecutorError(
+                    "--var-dir 不允许是符号链接或包含符号链接"
+                )
             return Path(real)
 
         # Read modes tolerate a missing or non-directory var dir: the protected
