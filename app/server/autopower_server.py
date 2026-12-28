@@ -478,6 +478,34 @@ class AutoPowerApp:
                     pass
         return payload, hashlib.sha256(payload).hexdigest()
 
+    def _notify_executor(self) -> None:
+        """Nudge the systemd path unit after an atomic config/holiday write.
+
+        systemd PathChanged/PathModified does not reliably observe an existing
+        file being replaced by rename; the Web service therefore appends to
+        this dedicated file in place.  Failure is non-fatal: the executor will
+        still pick the configuration up on the next minute tick.
+        """
+
+        sync_dir = self.config.var_dir / ".autopower-sync"
+        path = sync_dir / "trigger"
+        try:
+            sync_dir.mkdir(mode=0o750, exist_ok=True)
+            flags = (
+                os.O_WRONLY
+                | os.O_APPEND
+                | os.O_CREAT
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_BINARY", 0)
+            )
+            fd = os.open(os.fspath(path), flags, 0o644)
+            try:
+                os.write(fd, f"{time.time():.6f}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            self.log.warning("无法通知执行器立即同步（%s）；将在下一分钟同步", exc)
+
     # -- holiday integration -------------------------------------------
 
     def _load_calendar(self) -> Any:
@@ -790,6 +818,7 @@ class AutoPowerApp:
                     "保存配置失败，请检查数据目录权限后重试",
                 )
             self._invalidate_config_cache()
+            self._notify_executor()
 
             synced = True
             if normalized["enabled"]:

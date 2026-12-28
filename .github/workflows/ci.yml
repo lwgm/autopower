@@ -112,7 +112,7 @@ jobs:
                   manifest[key.strip()] = value.strip()
           expected_manifest = {
               "appname": "AutoPower",
-              "version": "2.0.2",
+              "version": "2.0.6",
               "display_name": "AutoPower",
               "platform": "all",
               "source": "thirdparty",

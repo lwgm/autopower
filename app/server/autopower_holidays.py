@@ -35,6 +35,8 @@ SOURCE_URLS = (
     "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json",
 )
 USER_AGENT = "AutoPower/2.0 (+fnOS)"
+SYNC_DIR_NAME = ".autopower-sync"
+TRIGGER_FILE_NAME = "trigger"
 
 _DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
@@ -180,6 +182,34 @@ def _atomic_write_json(path: Path, document: dict) -> None:
         raise
 
 
+def _notify_executor(var_dir: Path, log: logging.Logger) -> None:
+    """Append to the in-place trigger file watched by the systemd path unit.
+
+    Atomic replacement of holiday-data.json is not reliably observed by
+    systemd PathChanged/PathModified, so the Web service nudges the path unit
+    via a small in-place write after the atomic write completes.
+    """
+
+    sync_dir = Path(var_dir) / SYNC_DIR_NAME
+    path = sync_dir / TRIGGER_FILE_NAME
+    try:
+        sync_dir.mkdir(mode=0o750, exist_ok=True)
+        flags = (
+            os.O_WRONLY
+            | os.O_APPEND
+            | os.O_CREAT
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        fd = os.open(os.fspath(path), flags, 0o644)
+        try:
+            os.write(fd, f"{time.time():.6f}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        log.warning("无法通知执行器立即同步（%s）；将在下一分钟同步", exc)
+
+
 def _read_limited_json(path: Path, max_bytes: int) -> dict:
     try:
         stat = path.stat()
@@ -289,6 +319,7 @@ class HolidayStore:
                 now = self._now()
                 document = legacy_edf_to_document(self.legacy_path, now=now)
                 _atomic_write_json(self.data_path, document)
+                _notify_executor(self.var_dir, self._log)
                 self._document = document
                 self._calendar = parse_holiday_document(document)
                 self._last_error = None
@@ -398,6 +429,7 @@ class HolidayStore:
                     errors.append(message)
                     self._log.error("%s", message)
                 else:
+                    _notify_executor(self.var_dir, self._log)
                     with self._lock:
                         self._document = document
                         self._calendar = calendar

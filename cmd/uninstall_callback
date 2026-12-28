@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# AutoPower 2.0.2 卸载回调（fnOS 以 root 调用；本地开发也兼容非 root 运行）
+# AutoPower 2.0.6 卸载回调（fnOS 以 root 调用；本地开发也兼容非 root 运行）
 #
 # root 正常路径（config/privilege run-as=root）：
 #   1. 自动停止并卸载 root 执行器：停止/禁用 systemd 单元、清除 RTC 闹钟、
@@ -22,7 +22,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VAR_DIR="${TRIM_PKGVAR:-}"
 PKG_USER="${TRIM_USERNAME:-AutoPower}"
 PKG_GROUP="${TRIM_GROUPNAME:-${PKG_USER}}"
-APP_VERSION="${TRIM_APPVER:-2.0.2}"
+APP_VERSION="${TRIM_APPVER:-2.0.6}"
 ACTION="${wizard_data_action:-keep}"
 MARKER_NAME=".autopower-uninstalled"
 MARKER="${VAR_DIR:+${VAR_DIR}/${MARKER_NAME}}"

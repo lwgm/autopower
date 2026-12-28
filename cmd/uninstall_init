@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# AutoPower 2.0.2 卸载前脚本（fnOS 以 root 调用）。
+# AutoPower 2.0.6 卸载前脚本（fnOS 以 root 调用）。
 # 卸载前无需准备；卸载后由 uninstall_callback 自动停止/卸载 root 执行器、清理 RTC 闹钟，
 # 并按向导处理应用数据。
 

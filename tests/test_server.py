@@ -1778,6 +1778,9 @@ class SchedulerPostTests(ServerTestBase):
             core.canonical_json_bytes(normalized) + b"\n",
         )
         self.assertEqual(list(self.var_dir.glob(".setscheduler-*.tmp")), [])
+        trigger = self.var_dir / ".autopower-sync" / "trigger"
+        self.assertTrue(trigger.is_file())
+        self.assertTrue(trigger.read_text(encoding="utf-8").strip())
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(self.config_path().stat().st_mode), 0o644)
 

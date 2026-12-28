@@ -46,7 +46,7 @@ AutoPower 是飞牛 fnOS 上的定时开关机应用：按星期与时间设置�
 
 ## 安装
 
-1. 从 Releases 获取 `AutoPower` 2.0.2 的 `.fpk` 安装包（需要 fnOS >= 1.1.3100）。
+1. 从 Releases 获取 `AutoPower` 2.0.6 的 `.fpk` 安装包（需要 fnOS >= 1.1.3100）。
    - GitHub Actions 自动构建的包为 `fnpack build --nosign` 生成的**未签名包**，仅用于本地/测试安装，不能提交应用商店上架；如果应用中心拒绝未签名包，请使用开发者证书在本地签名后安装（见“打包与发布”）。
 2. 在 fnOS「应用中心 → 手动安装」中上传 `.fpk` 并安装。
 3. 打开 AutoPower 页面，直接设置规则并点击“应用”。**不需要**再复制或输入任何命令。
@@ -58,7 +58,7 @@ AutoPower 是飞牛 fnOS 上的定时开关机应用：按星期与时间设置�
 - 把 `autopower_core.py` / `autopower_executor.py` 复制到 root 所有的 `/usr/local/lib/autopower/`，执行执行器安装：写入 `VERSION`，清理 1.x 遗留的 `autopoweron.service`/`autopoweroff.service`，安装并启用 `autopower-rtc.service`、`autopower-tick.service`、`autopower-tick.timer`、`autopower-tick.path`；
 - 随后 `cmd/main start` 在启动 Web 服务前再次校验并修正权限、确保执行器已安装（幂等自愈），然后把 Web 服务降权到 `AutoPower` 启动。
 
-> 页面正常应显示“执行器 2.0.0 运行正常”。如果自动部署失败（例如系统缺少 `systemctl`/`rtcwake` 或存储卷只读），页面会保留告警并给出兜底的“部署 / 更新命令”，此时才需要管理员手工执行；正常情况下无需操作。
+> 页面正常应显示“执行器运行正常”。如果自动部署失败（例如系统缺少 `systemctl`/`rtcwake` 或存储卷只读），页面会保留告警并给出兜底的“部署 / 更新命令”，此时才需要管理员手工执行；正常情况下无需操作。
 
 ## 自动部署与故障恢复
 
@@ -86,6 +86,8 @@ AutoPower 是飞牛 fnOS 上的定时开关机应用：按星期与时间设置�
 
 执行器状态中的 `warnings`（例如 RTC 写入失败、节假日数据缺失按非节假日继续）会在页面的健康或告警区域展示，但不改变“是否已部署/版本是否匹配”的判定；请根据警告内容排查硬件 RTC、网络或权限问题。
 
+保存规则或节假日数据更新后，Web 服务会原子写入配置并追加写 `<数据目录>/.autopower-sync/trigger` 触发文件；执行器的 systemd path 单元只监听 `.autopower-sync` 目录变化，收到触发后立即执行一次 tick（无需等待下一分钟），因此正常保存后页面会很快显示“规则已保存并生效”，不会长时间停在“等待执行器同步”。外部手工修改配置/缓存文件（不经过 Web 服务）由每分钟 timer 兜底同步。
+
 ## 统一网关与访问控制
 
 - 入口配置见 `app/ui/config`：入口 key 为 `AutoPower.Application`，`gatewayPrefix` 与 `url` 为 `/app/AutoPower`，`gatewaySocket` 为 `app.sock`，`type` 为 `iframe`；`allUsers=false`，`control.accessPerm=readonly`。
@@ -97,7 +99,7 @@ AutoPower 是飞牛 fnOS 上的定时开关机应用：按星期与时间设置�
 
 ### 1.x → 2.0.x
 
-直接在应用中心将 AutoPower 升级到 2.0.2（要求 fnOS >= 1.1.3100）即可，不需要手工执行 chown 或部署命令：
+直接在应用中心将 AutoPower 升级到 2.0.6（要求 fnOS >= 1.1.3100）即可，不需要手工执行 chown 或部署命令：
 
 1. 升级后 `cmd/upgrade_callback` 以 root 自动把数据目录及其中的旧文件交给 `AutoPower`，清理历史卸载标记；
 2. 自动安装/更新 root 执行器，并清理 1.x 遗留的 `autopoweron.service` / `autopoweroff.service`；
@@ -221,7 +223,7 @@ sudo -E env wizard_data_action=keep bash cmd/uninstall_callback
 
 ```bash
 export TRIM_PKGVAR="$(mktemp -d)" TRIM_TEMP_LOGFILE="$(mktemp)"
-export TRIM_USERNAME="$(id -un)" TRIM_GROUPNAME="$(id -gn)" TRIM_APPVER=2.0.2
+export TRIM_USERNAME="$(id -un)" TRIM_GROUPNAME="$(id -gn)" TRIM_APPVER=2.0.6
 bash cmd/install_callback
 ls -la "$TRIM_PKGVAR"          # 应生成 deploy.log，且没有 .autopower-uninstalled
 bash cmd/uninstall_callback    # 默认 wizard_data_action=keep：生成卸载标记并保留数据

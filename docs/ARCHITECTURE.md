@@ -68,7 +68,7 @@ wizard/uninstall
 }
 ```
 
-`manifest` 使用 `platform=all`（纯 Python/Bash，无架构相关二进制）、`os_min_version=1.1.3100`、`ctl_stop=true`、`checkport=false`。目标版本 `2.0.2`。
+`manifest` 使用 `platform=all`（纯 Python/Bash，无架构相关二进制）、`os_min_version=1.1.3100`、`ctl_stop=true`、`checkport=false`。目标版本 `2.0.6`。
 
 `cmd/main` 在 fnOS 上由 root 调用，先用 `/usr/bin/setpriv --reuid=<AutoPower> --regid=<AutoPower> --init-groups` 降权，再以包用户启动：
 
@@ -157,7 +157,7 @@ Python 脚本使用 `-I` 隔离模式，脚本内部把自身目录加入 `sys.p
 
 ```json
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "varDir": "/vol1/@appdata/AutoPower",
   "lastTickAt": "2026-12-27 22:44:02",
   "lastResult": "ok",
@@ -178,7 +178,7 @@ Python 脚本使用 `-I` 隔离模式，脚本内部把自身目录加入 `sys.p
 
 ```python
 LOOKAHEAD_DAYS = 32
-EXECUTOR_VERSION = "2.0.0"
+EXECUTOR_VERSION = "2.0.1"
 
 class ValidationError(ValueError): ...
 
@@ -298,8 +298,8 @@ CLI：`--socket PATH | --host HOST --port PORT`，`--app-dir DIR`，`--var-dir D
   "executor": {
     "installed": true,
     "healthy": true,
-    "version": "2.0.0",
-    "expected_version": "2.0.0",
+    "version": "2.0.1",
+    "expected_version": "2.0.1",
     "update_required": false,
     "legacy_units": false,
     "last_tick": "2026-12-27 22:44:02",
@@ -403,6 +403,7 @@ autopower_executor.py uninstall
 - `config/privilege`：`run-as: root`，显式 `username`/`groupname` 为 `AutoPower`。root 仅用于生命周期脚本和固定动作执行器；Web 服务由 `cmd/main` 降权运行。
 - `config/resource`：`{}`（删除无用 data-share）。
 - `cmd/common.sh`：共享函数：`ap_fix_runtime_permissions`、`ap_deploy_executor`、`ap_uninstall_executor`、卸载标记读写。仅 root 路径调用特权函数。
+- 即时同步：执行器 systemd path 单元只监听专用目录 `<var>/.autopower-sync`（`PathChanged` 目录监听对 create/append/rename 都可靠；同时监听被原子替换的配置文件会导致 systemd 丢失触发事件）。Web 服务在每次原子写入配置/节假日缓存后，以 in-place append 方式更新 `<var>/.autopower-sync/trigger`；`install` 会创建该目录与触发文件并交给数据目录属主。执行器 tick 不读取触发文件，仅由 path 单元触发一次 tick；外部手工修改配置/节假日文件（不经过 Web 服务）由每分钟 timer 兜底。
 - 权限模型：`TRIM_PKGVAR` 递归归 `AutoPower:AutoPower`；`TRIM_APPDEST/server|www|ui|config` 归 root 且包用户不可写；`TRIM_APPDEST` 自身为 `root:AutoPower` `1770`（sticky），包用户只能创建/删除自己的 `app.sock`，不能改名/删除 root 所有的应用文件。
 - `cmd/main`：root 或包用户运行；`start` 时（root）自动修正权限并调用 `ap_deploy_executor` 幂等确保执行器已安装，然后以 `setpriv` 降权到 `AutoPower` 启动 Python 服务；PID 校验同时核对 `/proc/<pid>/cmdline`、属主、`--socket`；等待 socket 真正可连接；`stop`/`status` 只管理 Web 服务，不停止/禁用 root 执行器、不清 RTC（系统关机/升级也会调用生命周期脚本）。本地非 root 开发可跳过 root 专属步骤；`AUTOPOWER_SKIP_EXECUTOR=1` 仅用于本地测试。
 - `cmd/install_callback`：root 路径自动 `ap_fix_runtime_permissions`、清理 `.autopower-uninstalled`、`ap_deploy_executor`；自动部署失败时记录日志并在 `TRIM_TEMP_LOGFILE` 给出兜底提示（退出 0，让 Web UI 仍可展示页面与兜底命令）。非 root 兼容路径只做权限探测与标记清理。

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# AutoPower 2.0.2 升级后回调（fnOS 以 root 调用；本地开发也兼容非 root 运行）
+# AutoPower 2.0.6 升级后回调（fnOS 以 root 调用；本地开发也兼容非 root 运行）
 #
 # root 正常路径（config/privilege run-as=root）：
 #   1. 修正运行时权限：TRIM_PKGVAR 归包用户 AutoPower；应用代码保持 root 所有；
@@ -22,7 +22,7 @@ APP_DIR="${TRIM_APPDEST:-}"
 PKG_USER="${TRIM_USERNAME:-AutoPower}"
 PKG_GROUP="${TRIM_GROUPNAME:-${PKG_USER}}"
 LOG_FILE="${VAR_DIR:+${VAR_DIR}/upgrade.log}"
-APP_VERSION="${TRIM_APPVER:-2.0.2}"
+APP_VERSION="${TRIM_APPVER:-2.0.6}"
 OLD_VERSION="${TRIM_OLD_APPVER:-unknown}"
 
 write_visible() {

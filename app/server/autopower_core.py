@@ -15,7 +15,7 @@ import re
 from typing import Any, Mapping
 
 LOOKAHEAD_DAYS = 32
-EXECUTOR_VERSION = "2.0.0"
+EXECUTOR_VERSION = "2.0.1"
 MAX_RULES = 32
 
 ALLOWED_ACTIONS = ("ON", "OFF")

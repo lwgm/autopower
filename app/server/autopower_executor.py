@@ -64,6 +64,8 @@ STATUS_FILE_NAME = "status.json"
 CONFIG_FILE_NAME = "setscheduler.json"
 HOLIDAY_FILE_NAME = "holiday-data.json"
 UNINSTALL_MARKER_NAME = ".autopower-uninstalled"
+SYNC_DIR_NAME = ".autopower-sync"
+TRIGGER_FILE_NAME = "trigger"
 
 CONFIG_MAX_BYTES = 128 * 1024
 HOLIDAY_MAX_BYTES = 2 * 1024 * 1024
@@ -1058,9 +1060,7 @@ class Executor:
         def watched(name: str) -> str:
             return _systemd_quote(os.path.join(os.fspath(var_dir), name))
 
-        watched_marker = watched(UNINSTALL_MARKER_NAME)
-        watched_config = watched(CONFIG_FILE_NAME)
-        watched_holiday = watched(HOLIDAY_FILE_NAME)
+        watched_sync = watched(SYNC_DIR_NAME)
 
         rtc_service = "\n".join(
             [
@@ -1087,6 +1087,10 @@ class Executor:
             [
                 "[Unit]",
                 "Description=AutoPower Schedule Tick",
+                # Saves/trigger events may legitimately arrive in bursts (quick
+                # consecutive rule edits); never rate-limit the tick oneshot.
+                # Off-trigger deduplication is handled by lastPoweroffKey.
+                "StartLimitIntervalSec=0",
                 "",
                 "[Service]",
                 "Type=oneshot",
@@ -1121,16 +1125,14 @@ class Executor:
                 "Description=AutoPower Schedule Change Watcher",
                 "",
                 "[Path]",
-                f"PathChanged={watched_config}",
-                f"PathChanged={watched_holiday}",
-                f"PathChanged={watched_marker}",
-                # Atomic replacement (write temp + rename) may not raise
-                # PathChanged on every filesystem; PathModified covers plain
-                # writes as well.  Repeated triggers are deduplicated by the
-                # exact-minute lastPoweroffKey check.
-                f"PathModified={watched_config}",
-                f"PathModified={watched_holiday}",
-                f"PathModified={watched_marker}",
+                # Watch only the dedicated trigger directory.  Watching the
+                # atomically-replaced config/holiday files alongside it made
+                # systemd intermittently lose the trigger event (re-arming a
+                # replaced file watch raced with our trigger write); the
+                # single directory watch is reliable for create/append/rename.
+                # Manual external edits without a trigger are still picked up
+                # by the once-per-minute timer.
+                f"PathChanged={watched_sync}",
                 "Unit=autopower-tick.service",
                 "",
                 "[Install]",
@@ -1144,6 +1146,77 @@ class Executor:
             "autopower-tick.timer": tick_timer,
             "autopower-tick.path": tick_path,
         }
+
+    def _ensure_sync_dir(self, var_dir: Path) -> Path:
+        """Create the dedicated notification directory + trigger file.
+
+        The Web service writes config/holiday data atomically (temp + rename),
+        which systemd's PathChanged/PathModified does not reliably observe.
+        After every atomic write it appends to ``.autopower-sync/trigger`` in
+        place; systemd watches the dedicated directory and reliably triggers
+        on the resulting entry/content changes.  The directory and file are
+        owned by the same user as ``var_dir`` so the non-root Web service can
+        update them.
+        """
+
+        sync_dir = var_dir / SYNC_DIR_NAME
+        try:
+            st = os.lstat(os.fspath(sync_dir))
+        except FileNotFoundError:
+            st = None
+        except OSError as exc:
+            raise ExecutorError(f"无法检查同步目录 {sync_dir}：{exc}") from exc
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                raise ExecutorError(f"同步目录不允许是符号链接：{sync_dir}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise ExecutorError(f"同步路径必须是目录：{sync_dir}")
+        else:
+            try:
+                dir_st = os.stat(os.fspath(var_dir))
+                os.mkdir(os.fspath(sync_dir), 0o750)
+                chown = getattr(os, "chown", None)
+                if callable(chown):
+                    chown(os.fspath(sync_dir), dir_st.st_uid, dir_st.st_gid)
+                os.chmod(os.fspath(sync_dir), 0o750)
+            except OSError as exc:
+                raise ExecutorError(f"无法创建同步目录 {sync_dir}：{exc}") from exc
+
+        path = sync_dir / TRIGGER_FILE_NAME
+        try:
+            st = os.lstat(os.fspath(path))
+        except FileNotFoundError:
+            st = None
+        except OSError as exc:
+            raise ExecutorError(f"无法检查触发文件 {path}：{exc}") from exc
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                raise ExecutorError(f"触发文件不允许是符号链接：{path}")
+            if not stat.S_ISREG(st.st_mode):
+                raise ExecutorError(f"触发文件必须是普通文件：{path}")
+            return path
+
+        try:
+            dir_st = os.stat(os.fspath(var_dir))
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            for flag_name in ("O_NOFOLLOW", "O_BINARY"):
+                flags |= getattr(os, flag_name, 0)
+            fd = os.open(os.fspath(path), flags, 0o644)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise ExecutorError(f"触发文件必须是普通文件：{path}")
+            finally:
+                os.close(fd)
+            chown = getattr(os, "chown", None)
+            if callable(chown):
+                chown(os.fspath(path), dir_st.st_uid, dir_st.st_gid)
+            os.chmod(os.fspath(path), 0o644)
+        except ExecutorError:
+            raise
+        except OSError as exc:
+            raise ExecutorError(f"无法创建触发文件 {path}：{exc}") from exc
+        return path
 
     # -- install / uninstall -----------------------------------------------
 
@@ -1275,6 +1348,7 @@ class Executor:
             (core.EXECUTOR_VERSION + "\n").encode("utf-8"),
             0o644,
         )
+        self._ensure_sync_dir(var_dir)
         units = self._render_units(var_dir, lib_dir)
         for name in NEW_UNIT_NAMES:
             self._atomic_write(

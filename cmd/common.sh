@@ -173,6 +173,10 @@ ap_create_uninstall_marker() {
     tmp="${marker}.tmp.$$"
     if printf 'uninstalled_at=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" >"$tmp" 2>/dev/null \
         && mv -f -- "$tmp" "$marker" 2>/dev/null; then
+        # Best-effort immediate notification (path unit watches .autopower-sync).
+        if [ -d "${var_dir}/.autopower-sync" ]; then
+            printf 'marker\n' >>"${var_dir}/.autopower-sync/trigger" 2>/dev/null || true
+        fi
         return 0
     fi
     rm -f -- "$tmp" 2>/dev/null || true

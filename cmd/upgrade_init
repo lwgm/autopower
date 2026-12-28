@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# AutoPower 2.0.2 升级前脚本（fnOS 以 root 调用）。
+# AutoPower 2.0.6 升级前脚本（fnOS 以 root 调用）。
 # 升级前无需准备；升级后由 upgrade_callback 自动修正数据权限并更新 root 执行器。
 
 exit 0

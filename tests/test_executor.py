@@ -1674,6 +1674,7 @@ class TestInstall(unittest.TestCase):
         ]:
             self.assertIn(line, tick_lines)
         self.assertIn("KillMode=process", tick_lines)
+        self.assertIn("StartLimitIntervalSec=0", tick_lines)
         self.assertFalse(any(line.startswith("WantedBy=") for line in tick_lines))
         self.assertFalse(any("on-boot" in line for line in tick_lines))
         self.assertFalse(any("poweroff" in line.lower() for line in tick_lines))
@@ -1689,14 +1690,15 @@ class TestInstall(unittest.TestCase):
             self.assertIn(line, timer_lines)
 
         path_lines = lines_of("autopower-tick.path")
-        for watched in (
-            "setscheduler.json",
-            "holiday-data.json",
-            ".autopower-uninstalled",
-        ):
-            watched_q = q(os.path.join(real_var, watched))
-            self.assertIn(f"PathChanged={watched_q}", path_lines)
-            self.assertIn(f"PathModified={watched_q}", path_lines)
+        sync_q = q(os.path.join(real_var, ".autopower-sync"))
+        self.assertIn(f"PathChanged={sync_q}", path_lines)
+        self.assertFalse(any(line.startswith("PathModified=") for line in path_lines))
+        self.assertEqual(
+            [line for line in path_lines if line.startswith("Path")],
+            [f"PathChanged={sync_q}"],
+        )
+        self.assertTrue((h.var_dir / ".autopower-sync").is_dir())
+        self.assertTrue((h.var_dir / ".autopower-sync" / "trigger").is_file())
         self.assertIn("Unit=autopower-tick.service", path_lines)
         self.assertIn("WantedBy=multi-user.target", path_lines)
 

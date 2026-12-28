@@ -179,6 +179,9 @@ class HolidayStoreTests(unittest.TestCase):
             self.assertEqual(document["years"]["2027"]["source"], "test-2027")
             parse_holiday_document(document)
             self.assertEqual(list(var.glob(".holiday-data-*")), [])
+            trigger = var / ".autopower-sync" / "trigger"
+            self.assertTrue(trigger.is_file())
+            self.assertTrue(trigger.read_text(encoding="utf-8").strip())
 
     def test_year_rollover_prunes_old_year_and_tolerates_unpublished_next(self):
         with tempfile.TemporaryDirectory() as tmp:

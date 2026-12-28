@@ -1,5 +1,5 @@
 appname               = AutoPower
-version               = 2.0.2
+version               = 2.0.6
 display_name          = AutoPower
 desc                  = 定时开机和定时关机（统一网关，安装/升级自动部署 root 执行器）
 platform              = all
@@ -11,4 +11,4 @@ desktop_uidir         = ui
 desktop_applaunchname = AutoPower.Application
 ctl_stop              = true
 checkport             = false
-changelog             = 2.0.2：安装、升级时自动部署并更新 root 执行器、自动修正数据权限，卸载时自动清理执行器和 RTC 闹钟，不再需要手工执行命令；Web 服务仍以低权限包用户 AutoPower 运行；规则支持法定节假日跳过。
+changelog             = 2.0.6：保存规则后立即触发执行器同步（等待通常不到 1 秒，快速连续保存也不会被 systemd 启动频率限制拦截）；安装、升级自动部署并更新 root 执行器、自动修正数据权限，卸载自动清理执行器和 RTC 闹钟；Web 服务以低权限包用户 AutoPower 运行；规则支持法定节假日跳过。

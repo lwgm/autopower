@@ -483,7 +483,7 @@ createApp({
 
     const syncNotice = computed(() => {
       if (syncState.value === "waiting") {
-        return "已保存，等待执行器同步…";
+        return "已保存，正在等待执行器确认（通常几秒内完成）…";
       }
       if (syncState.value === "synced") {
         return "执行器已同步，规则已生效。";
