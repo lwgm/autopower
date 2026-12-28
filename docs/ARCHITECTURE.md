@@ -1,11 +1,12 @@
-# AutoPower 2.0 重构设计
+# AutoPower 2.0.x 重构设计
 
-本文档是 2.0 统一网关 + 最小权限重构的实现契约。所有模块应严格遵守这里的字段、接口和行为。
+本文档是 2.0.x 统一网关 + 权限分层重构的实现契约。所有模块应严格遵守这里的字段、接口和行为。
 
 ## 1. 目标与边界
 
 - Web 应用以 fnOS 包用户 `AutoPower` 运行，通过 fnOS 统一网关访问，不再使用 `index.cgi`。
-- 关机、写 RTC 等 root 操作由一个独立安装的只做固定动作的 root 执行器完成。
+- 生命周期脚本以 root 运行（`config/privilege` 为 `run-as: root`），以便安装/升级时自动部署执行器、自动修正权限，卸载时自动清理。
+- 关机、写 RTC 等 root 操作由一个独立安装的只做固定动作的 root 执行器完成；Web 服务由 `cmd/main` 用 `setpriv` 降权到 `AutoPower`，长期对外服务的进程不是 root。
 - 每条规则支持 `skipHolidays`（界面名称：**法定节假日跳过**），默认 `false`。
 - 只跳过节假日数据中 `isOffDay == true` 的日期；普通周末由星期选择决定；调休补班日（`isOffDay == false`）不跳过。
 - 跳过表示当天不执行该条规则，不补执行。开机/关机规则相互独立。
@@ -29,6 +30,7 @@ app/
     images/...
 cmd/
   main / install_callback / upgrade_callback / uninstall_callback / ...
+  common.sh                  # 生命周期共享函数（权限修正、自动部署/卸载执行器）
 config/
   privilege / resource
 manifest
@@ -66,9 +68,9 @@ wizard/uninstall
 }
 ```
 
-`manifest` 使用 `platform=all`（纯 Python/Bash，无架构相关二进制）、`os_min_version=1.1.3100`、`ctl_stop=true`、`checkport=false`。目标版本 `2.0.0`。
+`manifest` 使用 `platform=all`（纯 Python/Bash，无架构相关二进制）、`os_min_version=1.1.3100`、`ctl_stop=true`、`checkport=false`。目标版本 `2.0.2`。
 
-`cmd/main` 以包用户启动：
+`cmd/main` 在 fnOS 上由 root 调用，先用 `/usr/bin/setpriv --reuid=<AutoPower> --regid=<AutoPower> --init-groups` 降权，再以包用户启动：
 
 ```text
 /usr/bin/python3 -I <TRIM_APPDEST>/server/autopower_server.py \
@@ -398,15 +400,17 @@ autopower_executor.py uninstall
 
 ## 10. 生命周期与权限
 
-- `config/privilege`：`run-as: package`，显式 `AutoPower` 用户/组（或省略使用默认，必须与部署命令/文档一致）。
+- `config/privilege`：`run-as: root`，显式 `username`/`groupname` 为 `AutoPower`。root 仅用于生命周期脚本和固定动作执行器；Web 服务由 `cmd/main` 降权运行。
 - `config/resource`：`{}`（删除无用 data-share）。
-- `cmd/main`：包用户运行；启动/停止/状态管理 Python 服务，PID 与 `/proc/<pid>/cmdline` 校验；等待 socket 就绪；stderr 启动日志；临界清理 PID/socket；不要停止 root 执行器。
-- `cmd/install_callback`：检查 `TRIM_PKGVAR` 可写；旧 root 版本升级时若不可写，写 `TRIM_TEMP_LOGFILE` 明确提示迁移 chown 命令并非零退出；移除 `.autopower-uninstalled` 标记；创建日志目录。不得尝试 root 操作。
-- `cmd/upgrade_callback`：权限检查/日志；清理标记；不执行 root 操作。root 执行器更新由界面提示管理员重新部署。
-- `cmd/uninstall_callback`：在删除数据前创建 `<TRIM_PKGVAR>/.autopower-uninstalled` 标记（让仍安装的 root 执行器停止、清 RTC）；按向导保留/删除数据；不尝试 root 操作。提示用户可用卸载命令移除执行器。
-- `wizard/uninstall` 增加执行器卸载提示。
+- `cmd/common.sh`：共享函数：`ap_fix_runtime_permissions`、`ap_deploy_executor`、`ap_uninstall_executor`、卸载标记读写。仅 root 路径调用特权函数。
+- 权限模型：`TRIM_PKGVAR` 递归归 `AutoPower:AutoPower`；`TRIM_APPDEST/server|www|ui|config` 归 root 且包用户不可写；`TRIM_APPDEST` 自身为 `root:AutoPower` `1770`（sticky），包用户只能创建/删除自己的 `app.sock`，不能改名/删除 root 所有的应用文件。
+- `cmd/main`：root 或包用户运行；`start` 时（root）自动修正权限并调用 `ap_deploy_executor` 幂等确保执行器已安装，然后以 `setpriv` 降权到 `AutoPower` 启动 Python 服务；PID 校验同时核对 `/proc/<pid>/cmdline`、属主、`--socket`；等待 socket 真正可连接；`stop`/`status` 只管理 Web 服务，不停止/禁用 root 执行器、不清 RTC（系统关机/升级也会调用生命周期脚本）。本地非 root 开发可跳过 root 专属步骤；`AUTOPOWER_SKIP_EXECUTOR=1` 仅用于本地测试。
+- `cmd/install_callback`：root 路径自动 `ap_fix_runtime_permissions`、清理 `.autopower-uninstalled`、`ap_deploy_executor`；自动部署失败时记录日志并在 `TRIM_TEMP_LOGFILE` 给出兜底提示（退出 0，让 Web UI 仍可展示页面与兜底命令）。非 root 兼容路径只做权限探测与标记清理。
+- `cmd/upgrade_callback`：与安装回调相同：自动修正权限、清理标记、自动安装/更新执行器（同时清理旧单元）；无需手工 chown/部署。
+- `cmd/uninstall_callback`：root 路径先 `ap_uninstall_executor`（停止/禁用/删除 systemd 单元、清除 RTC、删除 `/usr/local/lib/autopower` 与 `/var/lib/autopower`），再按向导保留/删除数据；若自动卸载失败则写入 `.autopower-uninstalled` 标记并保留兜底命令提示。非 root 兼容路径写入标记并提示管理员卸载执行器。
+- `wizard/uninstall` 说明执行器会自动卸载，并保留失败时的兜底命令提示。
 - 旧 root 单元 `autopoweron.service`/`autopoweroff.service` 不随包提供，由执行器 install 清理。
-- 升级遗留权限（旧 root 版数据目录 root:root 770）：README 提供迁移命令 `sudo chown -R AutoPower:AutoPower ...`，ops 在回调中检测并给清晰报错。
+- 升级遗留权限（旧 root 版数据目录 root:root 770）：升级回调以 root 自动 `chown -R AutoPower:AutoPower` 修正；自动修复失败时在错误/README 中给出兜底命令。
 - 不保留 `index.cgi`。
 
 ## 11. 测试与验收
@@ -417,9 +421,9 @@ autopower_executor.py uninstall
 - 服务端：403/405/415/413/400/409/500 路径；不泄漏异常；API 正常读写；执行器未就绪拒绝启用；保存后等待同步；静态文件与网关前缀；防路径穿越。
 - 执行器：on-boot/tick/on-shutdown 使用注入的固定命令桩测试；精确分钟才关机；disabled/损坏配置/未安装标记不关机；RTC 设置/清除；状态文件与哈希；安装单元内容与卸载清理（使用可注入目录/命令桩，不实操本机系统）。
 - 前端：Playwright 或人工验证加载失败、保存失败、409 部署提示、开关 dirty/应用、节假日跳过、时间显示、并发禁用。
-- 生命周期：`bash -n`；WSL/Linux 下用临时环境跑 `cmd/main start/status/stop` 与 Python 服务；socket 就绪。
+- 生命周期：`bash -n`；WSL/Linux 下用临时环境跑 `cmd/main start/status/stop`（root 降权分支与本地非 root 分支）与 Python 服务；socket 就绪；安装/升级/卸载回调的权限修复、标记与自动部署分支（使用 `AUTOPOWER_SKIP_EXECUTOR=1` 或真实 fnOS 验证）。
 - 打包：fnpack 构建并通过静态检查（无 index.cgi/旧脚本/DS_Store；manifest/platform/privilege/entry 正确）。
-- 真机（若部署）：统一网关 `/app/AutoPower/` 可访问，admin header 正常，执行器部署/健康状态、定时关机与 RTC 历史验证。部署前须与用户确认。
+- 真机（若部署）：统一网关 `/app/AutoPower/` 可访问，admin header 正常，安装/升级后执行器自动部署且健康、Web 进程以 `AutoPower` 运行、定时关机与 RTC 历史验证。部署前须与用户确认。
 
 ## 12. 范围外
 

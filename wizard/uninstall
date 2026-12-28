@@ -30,7 +30,7 @@
             },
             {
                 "type": "tips",
-                "helpText": "关于 root 执行器：AutoPower 的定时关机与 RTC 定时开机由一个独立安装的 root 执行器完成（位于 /usr/local/lib/autopower，并注册 systemd 单元）。卸载应用不会自动卸载该执行器。\n为避免它继续按旧规则关机或设置开机闹钟，建议管理员在卸载前或卸载后 SSH 执行：\n    sudo /usr/bin/python3 -I /usr/local/lib/autopower/autopower_executor.py uninstall\n该命令只卸载执行器及其 systemd 单元、清除 RTC 闹钟，不会删除应用数据。\n若选择“删除数据”，会清除规则、节假日缓存与日志等全部数据，仅保留 .autopower-uninstalled 标记供仍安装的执行器识别；确认执行器已卸载后，可手动删除整个应用数据目录。"
+                "helpText": "关于 root 执行器：AutoPower 的定时关机与 RTC 定时开机由一个独立安装的 root 执行器完成（位于 /usr/local/lib/autopower，并注册 systemd 单元）。卸载应用时会自动停止并卸载该执行器、清除 RTC 闹钟，无需手工命令。\n如果自动卸载失败，卸载回调会写入 .autopower-uninstalled 标记并提示管理员执行兜底命令：\n    sudo /usr/bin/python3 -I /usr/local/lib/autopower/autopower_executor.py uninstall\n若选择“删除数据”，会清除规则、节假日缓存与日志等全部数据；选择“保留数据”时规则和节假日缓存会保留，重装后可恢复。"
             }
         ]
     }

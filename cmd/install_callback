@@ -1,24 +1,29 @@
 #!/bin/bash
 #
-# AutoPower 2.0 安装后回调（fnOS 以包用户 AutoPower 调用）
+# AutoPower 2.0.2 安装后回调（fnOS 以 root 调用；本地开发也兼容非 root 运行）
 #
-# 只做包用户可做的事：
-#   1. 准备并校验运行时数据目录 TRIM_PKGVAR 可写。若从 1.x（root 版本）升级/迁移而来，
-#      旧数据目录可能仍属于 root（如 root:root 770），此时把 chown 迁移命令写入
-#      TRIM_TEMP_LOGFILE 并以非零退出，保留清晰的修复指引。
-#   2. 移除上次卸载遗留的 .autopower-uninstalled 标记（保留数据重装后恢复调度）。
-#   3. 记录安装日志，并只读检查旧 root 单元与已安装执行器版本，方便排查。
+# root 正常路径（config/privilege run-as=root）：
+#   1. 修正运行时权限：TRIM_PKGVAR 归包用户 AutoPower；应用代码保持 root 所有；
+#      target 目录为 root:AutoPower 1770（仅允许包用户创建/删除 app.sock）
+#   2. 清理上次卸载遗留的 .autopower-uninstalled 标记
+#   3. 自动安装/更新 root 执行器（只执行固定动作的 root 后台程序）并启用 systemd 单元
+# 不需要用户手工执行任何命令。
 #
-# 本脚本不执行 sudo / systemctl / rtcwake，也不安装、更新或卸载 root 执行器；
-# 旧的 autopoweron.service / autopoweroff.service 由管理员部署 root 执行器时清理。
+# 非 root 兼容路径（本地调试/旧环境）：只检查数据目录与清理标记，不执行特权操作；
+# 页面会显示执行器状态作为兜底。正常 fnOS 安装不会走这个分支。
 
 set -u
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+. "${SCRIPT_DIR}/common.sh"
+
 VAR_DIR="${TRIM_PKGVAR:-}"
+APP_DIR="${TRIM_APPDEST:-}"
 PKG_USER="${TRIM_USERNAME:-AutoPower}"
 PKG_GROUP="${TRIM_GROUPNAME:-${PKG_USER}}"
 LOG_FILE="${VAR_DIR:+${VAR_DIR}/deploy.log}"
-APP_VERSION="${TRIM_APPVER:-2.0.0}"
+APP_VERSION="${TRIM_APPVER:-2.0.2}"
 
 write_visible() {
     printf '%s\n' "$1" >&2
@@ -28,9 +33,7 @@ write_visible() {
 }
 
 log_msg() {
-    if [ -n "$LOG_FILE" ]; then
-        { printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >>"$LOG_FILE"; } 2>/dev/null || true
-    fi
+    ap_append_log "$LOG_FILE" "$1"
 }
 
 fail() {
@@ -39,7 +42,6 @@ fail() {
     exit 1
 }
 
-# 输出清晰的迁移提示（同时写入 stderr 与 TRIM_TEMP_LOGFILE）。
 print_migration_hint() {
     local current_user owner mode q_var
     current_user="$(id -un 2>/dev/null || echo unknown)"
@@ -48,11 +50,9 @@ print_migration_hint() {
     printf -v q_var '%q' "$VAR_DIR"
     log_msg "ERROR: var dir not writable: ${VAR_DIR} (user=${current_user}, owner=${owner}, mode=${mode})"
     write_visible "AutoPower: 无法写入运行时数据目录：${VAR_DIR}（当前用户：${current_user}，属主：${owner}，权限：${mode}）。"
-    write_visible "AutoPower: 从 1.x（root 版本）升级/迁移后，旧数据目录通常仍属于 root（如 root:root、权限 770），新的包用户 ${PKG_USER} 无法读写，安装不能继续。"
-    write_visible "AutoPower: 请管理员登录 NAS 执行以下命令修复权限，然后重新安装 AutoPower："
+    write_visible "AutoPower: 请管理员检查存储卷是否已挂载、是否可写，然后重试安装。"
+    write_visible "AutoPower: 如仍失败，可尝试执行以下命令修正数据目录所有者后重试："
     write_visible "    sudo chown -R ${PKG_USER}:${PKG_GROUP} ${q_var}"
-    write_visible "AutoPower: 该命令只调整应用数据目录 ${VAR_DIR} 的所有者，不会删除已有的开关机规则或节假日缓存。"
-    write_visible "AutoPower: 修复权限后重新安装即可；若仍失败，请检查该存储卷的挂载状态与目录权限。"
 }
 
 if [ -z "$VAR_DIR" ]; then
@@ -60,6 +60,53 @@ if [ -z "$VAR_DIR" ]; then
 fi
 case "$VAR_DIR" in /*) ;; *) fail "TRIM_PKGVAR 必须是绝对路径：${VAR_DIR}" ;; esac
 
+# ---------------------------------------------------------------------------
+# root 正常路径：自动修复权限并部署 root 执行器
+# ---------------------------------------------------------------------------
+if ap_is_root; then
+    if [ -z "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then
+        fail "找不到应用安装目录 TRIM_APPDEST=${APP_DIR:-<空>}。请重新安装 AutoPower。"
+    fi
+    log_msg "install_callback start: version=${APP_VERSION}, user=$(id -un 2>/dev/null || echo unknown), app=${APP_DIR}, var=${VAR_DIR}"
+
+    if ! mkdir -p -- "$VAR_DIR" 2>/dev/null; then
+        print_migration_hint
+        exit 1
+    fi
+    if ! ap_fix_runtime_permissions; then
+        write_visible "AutoPower: 无法设置运行时目录权限（数据目录 ${VAR_DIR}，应用目录 ${APP_DIR}）。"
+        write_visible "AutoPower: 请确认存储卷已挂载、可写，且应用包用户 ${PKG_USER}:${PKG_GROUP} 存在，然后重试安装。"
+        log_msg "ERROR: ap_fix_runtime_permissions failed"
+        exit 1
+    fi
+
+    marker="${VAR_DIR}/.autopower-uninstalled"
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        if [ -d "$marker" ] && [ ! -L "$marker" ]; then
+            fail "卸载标记路径异常（是目录）：${marker}。请检查后删除再重试安装。"
+        fi
+        if ! ap_remove_uninstall_marker "$VAR_DIR"; then
+            fail "无法移除卸载标记：${marker}。请检查数据目录权限后重试安装。"
+        fi
+        log_msg "Removed stale uninstall marker: ${marker}"
+    fi
+
+    if ap_deploy_executor "$LOG_FILE"; then
+        log_msg "install_callback done: version=${APP_VERSION}, auto_executor=ok"
+        printf '%s\n' "AutoPower: 安装完成（版本 ${APP_VERSION}）：已自动部署运行所需的 root 执行器，无需手工执行命令。"
+        exit 0
+    fi
+
+    log_msg "ERROR: automatic root executor deployment failed"
+    write_visible "AutoPower: 应用已安装，但自动部署 root 执行器失败。"
+    write_visible "AutoPower: 请先在应用中心确认 fnOS 的 systemctl/rtcwake 可用，并查看日志 ${LOG_FILE}。"
+    write_visible "AutoPower: 打开 AutoPower 页面后，告警区域会给出可复制的兜底部署命令。"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 非 root 兼容路径（正常 fnOS 安装不会进入此分支）
+# ---------------------------------------------------------------------------
 if [ ! -e "$VAR_DIR" ]; then
     if ! mkdir -p -- "$VAR_DIR" 2>/dev/null; then
         print_migration_hint
@@ -69,8 +116,6 @@ fi
 if [ ! -d "$VAR_DIR" ]; then
     fail "运行时数据路径不是目录：${VAR_DIR}。请管理员检查后重试。"
 fi
-
-# 实际写入探测，避免只读挂载、ACL 等情况造成误判。
 probe="${VAR_DIR}/.autopower-write-test.$$"
 if [ ! -w "$VAR_DIR" ] || [ ! -x "$VAR_DIR" ] || ! ( : >"$probe" ) 2>/dev/null; then
     rm -f -- "$probe" 2>/dev/null || true
@@ -79,45 +124,18 @@ if [ ! -w "$VAR_DIR" ] || [ ! -x "$VAR_DIR" ] || ! ( : >"$probe" ) 2>/dev/null; 
 fi
 rm -f -- "$probe" 2>/dev/null || true
 
-# 按设计回调应以包用户运行；若被 root 调用仅记录告警（仍不执行任何 root 操作）。
-if [ "$(id -u 2>/dev/null || echo '')" = "0" ]; then
-    log_msg "WARNING: install_callback is running as root; fnOS 按 config/privilege 应以包用户 ${PKG_USER} 运行。"
-    printf '%s\n' "AutoPower: 警告：安装回调正以 root 身份运行，预期应为包用户 ${PKG_USER}；将继续执行但不做任何 root 操作。" >&2
-fi
-
-log_msg "install_callback start: version=${APP_VERSION}, user=$(id -un 2>/dev/null || echo unknown), var=${VAR_DIR}"
-
-# TRIM_PKGVAR 本身即数据与日志目录；确保其存在且可写后，清理上次卸载遗留的标记。
-MARKER="${VAR_DIR}/.autopower-uninstalled"
-if [ -e "$MARKER" ] || [ -L "$MARKER" ]; then
-    if [ -d "$MARKER" ] && [ ! -L "$MARKER" ]; then
-        fail "卸载标记路径异常（是目录）：${MARKER}。请管理员检查后删除再重试安装。"
+log_msg "install_callback start (non-root): version=${APP_VERSION}, user=$(id -un 2>/dev/null || echo unknown), var=${VAR_DIR}"
+marker="${VAR_DIR}/.autopower-uninstalled"
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+    if [ -d "$marker" ] && [ ! -L "$marker" ]; then
+        fail "卸载标记路径异常（是目录）：${marker}。请检查后删除再重试安装。"
     fi
-    if ! rm -f -- "$MARKER" 2>/dev/null; then
-        fail "无法移除卸载标记：${MARKER}。请检查运行时数据目录权限后重试安装。"
+    if ! ap_remove_uninstall_marker "$VAR_DIR"; then
+        fail "无法移除卸载标记：${marker}。请检查数据目录权限后重试安装。"
     fi
-    log_msg "Removed stale uninstall marker: ${MARKER}"
+    log_msg "Removed stale uninstall marker: ${marker}"
 fi
-
-# 只读检查旧 root 单元与执行器版本：仅用于日志提示，安装不因它们失败。
-legacy_units=0
-for unit in /etc/systemd/system/autopoweron.service /etc/systemd/system/autopoweroff.service; do
-    if [ -e "$unit" ]; then
-        legacy_units=1
-        log_msg "NOTICE: legacy root unit present: ${unit}"
-    fi
-done
-executor_version=""
-if [ -r /usr/local/lib/autopower/VERSION ]; then
-    executor_version="$(head -n 1 -- /usr/local/lib/autopower/VERSION 2>/dev/null | tr -d '[:space:]')"
-    log_msg "NOTICE: existing root executor version: ${executor_version:-unknown}"
-fi
-
-log_msg "install_callback done: version=${APP_VERSION}, var_writable=1, marker_cleared=1, executor_version=${executor_version:-none}, legacy_units=${legacy_units}"
-if [ "$legacy_units" = "1" ] || [ -n "$executor_version" ]; then
-    log_msg "NOTICE: root executor must be (re)deployed by an administrator from the AutoPower web UI; legacy root units are removed by the executor install command."
-fi
-
-printf '%s\n' "AutoPower: 安装回调完成（版本 ${APP_VERSION}）：运行时数据目录可写，卸载标记已清理。"
-printf '%s\n' "AutoPower: 开机/关机/写 RTC 由独立 root 执行器完成；请登录 AutoPower 页面，按提示由管理员部署或更新执行器（旧 root 单元会由执行器安装命令清理）。"
+log_msg "WARNING: install_callback is running as $(id -un 2>/dev/null || echo unknown), not root; automatic executor deployment skipped"
+log_msg "install_callback done (non-root): version=${APP_VERSION}, var_writable=1, marker_cleared=1"
+write_visible "AutoPower: 安装回调以非 root 身份运行，未自动部署 root 执行器；页面会显示部署命令作为兜底。"
 exit 0

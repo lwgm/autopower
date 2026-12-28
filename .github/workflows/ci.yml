@@ -112,7 +112,7 @@ jobs:
                   manifest[key.strip()] = value.strip()
           expected_manifest = {
               "appname": "AutoPower",
-              "version": "2.0.0",
+              "version": "2.0.2",
               "display_name": "AutoPower",
               "platform": "all",
               "source": "thirdparty",
@@ -140,9 +140,12 @@ jobs:
           privilege = json.loads(
               (root / "config" / "privilege").read_text(encoding="utf-8")
           )
+          # Lifecycle scripts run as root so install/upgrade can automatically
+          # install the fixed-action root executor; cmd/main drops the Web
+          # service to the package user AutoPower before starting Python.
           check(
-              privilege.get("defaults", {}).get("run-as") == "package",
-              "config/privilege 必须使用 run-as=package",
+              privilege.get("defaults", {}).get("run-as") == "root",
+              "config/privilege 必须使用 run-as=root（生命周期自动部署执行器，Web 服务由 cmd/main 降权）",
           )
           check(
               privilege.get("username") == "AutoPower",

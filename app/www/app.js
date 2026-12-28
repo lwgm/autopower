@@ -460,19 +460,19 @@ createApp({
         return {
           title: "执行器尚未部署",
           summary:
-            "尚未安装 root 执行器。开启功能前需要先部署；未部署时仍可编辑规则，但保存“开启”状态会被服务拒绝。",
+            "未检测到 root 执行器。正常安装或升级应用时会自动部署；若此处仍提示，请重试安装/升级，或使用下方兜底命令。未就绪时仍可编辑规则，但保存“开启”状态会被服务拒绝。",
         };
       }
       if (current.legacy_units && !current.update_required) {
         return {
           title: "检测到旧版 systemd 单元",
-          summary: "旧版 autopoweron.service / autopoweroff.service 仍然存在，需要重新部署执行器以清理旧单元。",
+          summary: "旧版 autopoweron.service / autopoweroff.service 仍然存在。升级应用会自动清理；若仍提示，可执行下方兜底部署命令。",
         };
       }
       if (current.update_required) {
         return {
           title: "执行器需要更新",
-          summary: "已安装的执行器版本与当前应用不匹配，需要重新部署后才能正常启用功能。",
+          summary: "已安装的执行器与当前应用不匹配。升级应用会自动更新执行器；若仍提示，可执行下方兜底部署命令。",
         };
       }
       return {

@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# AutoPower 2.0 卸载前脚本（fnOS 以包用户调用）。
-# 卸载标记与按向导的数据处理在 uninstall_callback 中完成（先写 .autopower-uninstalled，
-# 再删除/保留数据）；本脚本不执行 sudo / systemctl / rtcwake，也不触碰 root 执行器。
+# AutoPower 2.0.2 卸载前脚本（fnOS 以 root 调用）。
+# 卸载前无需准备；卸载后由 uninstall_callback 自动停止/卸载 root 执行器、清理 RTC 闹钟，
+# 并按向导处理应用数据。
 
 exit 0

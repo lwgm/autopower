@@ -1,7 +1,7 @@
 appname               = AutoPower
-version               = 2.0.0
+version               = 2.0.2
 display_name          = AutoPower
-desc                  = 定时开机和定时关机（统一网关，最小权限运行，独立 root 执行器）
+desc                  = 定时开机和定时关机（统一网关，安装/升级自动部署 root 执行器）
 platform              = all
 source                = thirdparty
 maintainer            = AutoPower
@@ -11,4 +11,4 @@ desktop_uidir         = ui
 desktop_applaunchname = AutoPower.Application
 ctl_stop              = true
 checkport             = false
-changelog             = 2.0.0：改用飞牛统一网关访问，应用以最小权限包用户运行，开机/关机/写 RTC 由独立安装的 root 执行器完成；规则新增“法定节假日跳过”；移除旧的工作日/节假日运行模式；升级后需管理员重新部署执行器。
+changelog             = 2.0.2：安装、升级时自动部署并更新 root 执行器、自动修正数据权限，卸载时自动清理执行器和 RTC 闹钟，不再需要手工执行命令；Web 服务仍以低权限包用户 AutoPower 运行；规则支持法定节假日跳过。

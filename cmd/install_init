@@ -1,7 +1,6 @@
 #!/bin/bash
 
-# AutoPower 2.0 安装前脚本（fnOS 以包用户调用）。
-# 2.0 安装阶段不执行任何特权操作：Web 服务以包用户运行，root 执行器由管理员稍后部署。
-# 数据目录权限迁移检查放在 install_callback（那时 TRIM_PKGVAR 已可写/已存在）。
+# AutoPower 2.0.2 安装前脚本（fnOS 以 root 调用）。
+# 安装前无需准备；安装后由 install_callback 自动修正数据权限并部署 root 执行器。
 
 exit 0

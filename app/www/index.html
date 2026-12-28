@@ -152,7 +152,7 @@
             </p>
             <div class="command-section" v-if="executor.deploy_command">
               <div class="command-head">
-                <span class="command-label">部署 / 更新命令（需以 root 身份在 fnOS 终端执行）</span>
+                <span class="command-label">兜底部署 / 更新命令（正常安装或升级会自动部署；仅在仍提示未就绪时以 root 执行）</span>
                 <button type="button" class="ghost-btn small" @click="copyText(executor.deploy_command, 'deploy')">
                   {{ copyState.deploy === 'ok' ? '已复制' : copyState.deploy === 'fail' ? '复制失败' : '复制' }}
                 </button>
@@ -160,7 +160,7 @@
               <pre class="command-block"><code>{{ executor.deploy_command }}</code></pre>
             </div>
             <details class="uninstall-details" v-if="executor.uninstall_command">
-              <summary>卸载执行器命令（点击展开）</summary>
+              <summary>兜底卸载命令（点击展开；正常卸载应用时会自动卸载执行器）</summary>
               <div class="command-section">
                 <div class="command-head">
                   <span class="command-label">卸载命令（移除 root 执行器及其 systemd 单元，不删除应用配置与节假日数据）</span>

@@ -1,24 +1,28 @@
 #!/bin/bash
 #
-# AutoPower 2.0 升级后回调（fnOS 以包用户 AutoPower 调用）
+# AutoPower 2.0.2 升级后回调（fnOS 以 root 调用；本地开发也兼容非 root 运行）
 #
-# 只做检查与日志：
-#   1. 校验运行时数据目录 TRIM_PKGVAR 可写；若从 1.x（root 版本）升级后旧数据目录
-#      仍属于 root（如 root:root 770），把 chown 迁移命令写入 TRIM_TEMP_LOGFILE
-#      并以非零退出，避免出现“升级成功但服务无法读写数据”的假成功。
-#   2. 移除卸载标记（迁移/重装后恢复调度）。
-#   3. 只读检查执行器版本与旧 root 单元，记录日志；root 执行器不在这里安装或更新，
-#      由管理员根据 Web 页面的提示重新部署（部署命令会清理旧单元）。
+# root 正常路径（config/privilege run-as=root）：
+#   1. 修正运行时权限：TRIM_PKGVAR 归包用户 AutoPower；应用代码保持 root 所有；
+#      target 目录为 root:AutoPower 1770（仅允许包用户创建/删除 app.sock）
+#   2. 清理卸载标记 / 旧版 root 单元
+#   3. 自动更新 root 执行器与 systemd 单元（install --var-dir）
+# 升级后无需手工执行任何命令；从 1.x 升级时旧 autopoweron/autopoweroff 单元会一并清理。
 #
-# 本脚本不执行 sudo / systemctl / rtcwake。
+# 非 root 兼容路径（本地调试/旧环境）：只检查数据目录与清理标记，不执行特权操作。
 
 set -u
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+. "${SCRIPT_DIR}/common.sh"
+
 VAR_DIR="${TRIM_PKGVAR:-}"
+APP_DIR="${TRIM_APPDEST:-}"
 PKG_USER="${TRIM_USERNAME:-AutoPower}"
 PKG_GROUP="${TRIM_GROUPNAME:-${PKG_USER}}"
 LOG_FILE="${VAR_DIR:+${VAR_DIR}/upgrade.log}"
-APP_VERSION="${TRIM_APPVER:-2.0.0}"
+APP_VERSION="${TRIM_APPVER:-2.0.2}"
 OLD_VERSION="${TRIM_OLD_APPVER:-unknown}"
 
 write_visible() {
@@ -29,9 +33,7 @@ write_visible() {
 }
 
 log_msg() {
-    if [ -n "$LOG_FILE" ]; then
-        { printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >>"$LOG_FILE"; } 2>/dev/null || true
-    fi
+    ap_append_log "$LOG_FILE" "$1"
 }
 
 fail() {
@@ -47,19 +49,64 @@ print_migration_hint() {
     mode="$(stat -c '%a' "$VAR_DIR" 2>/dev/null || echo unknown)"
     printf -v q_var '%q' "$VAR_DIR"
     log_msg "ERROR: var dir not writable after upgrade: ${VAR_DIR} (user=${current_user}, owner=${owner}, mode=${mode})"
-    write_visible "AutoPower: 升级后无法写入运行时数据目录：${VAR_DIR}（当前用户：${current_user}，属主：${owner}，权限：${mode}）。"
-    write_visible "AutoPower: 从 1.x（root 版本）升级后，旧数据目录通常仍属于 root（如 root:root、权限 770），新的包用户 ${PKG_USER} 无法读写，服务将无法保存规则或读取节假日缓存。"
-    write_visible "AutoPower: 请管理员登录 NAS 执行以下命令修复权限，然后重新启动应用（无需再次升级）："
+    write_visible "AutoPower: 升级后无法访问运行时数据目录：${VAR_DIR}（当前用户：${current_user}，属主：${owner}，权限：${mode}）。"
+    write_visible "AutoPower: 请管理员检查存储卷是否已挂载、是否可写，然后重新启动应用（无需再次升级）。"
+    write_visible "AutoPower: 如仍失败，可尝试执行以下命令修正数据目录所有者后重启应用："
     write_visible "    sudo chown -R ${PKG_USER}:${PKG_GROUP} ${q_var}"
-    write_visible "AutoPower: 该命令只调整应用数据目录 ${VAR_DIR} 的所有者，不会删除已有的开关机规则或节假日缓存。"
-    write_visible "AutoPower: 修复权限后，请在 AutoPower 页面按提示由管理员重新部署 root 执行器（2.0 需要新版执行器，并会清理旧单元）。"
 }
 
 if [ -z "$VAR_DIR" ]; then
-    fail "升级回调缺少环境变量 TRIM_PKGVAR，无法检查运行时数据目录。"
+    fail "升级回调缺少环境变量 TRIM_PKGVAR，无法准备运行时数据目录。"
 fi
 case "$VAR_DIR" in /*) ;; *) fail "TRIM_PKGVAR 必须是绝对路径：${VAR_DIR}" ;; esac
 
+# ---------------------------------------------------------------------------
+# root 正常路径：自动修复权限并更新 root 执行器
+# ---------------------------------------------------------------------------
+if ap_is_root; then
+    if [ -z "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then
+        fail "找不到应用安装目录 TRIM_APPDEST=${APP_DIR:-<空>}。请重新安装 AutoPower。"
+    fi
+    log_msg "upgrade_callback start: old_version=${OLD_VERSION}, new_version=${APP_VERSION}, user=$(id -un 2>/dev/null || echo unknown), app=${APP_DIR}, var=${VAR_DIR}"
+
+    if ! mkdir -p -- "$VAR_DIR" 2>/dev/null; then
+        print_migration_hint
+        exit 1
+    fi
+    if ! ap_fix_runtime_permissions; then
+        write_visible "AutoPower: 升级后无法设置运行时目录权限（数据目录 ${VAR_DIR}，应用目录 ${APP_DIR}）。"
+        write_visible "AutoPower: 请确认存储卷已挂载、可写，且应用包用户 ${PKG_USER}:${PKG_GROUP} 存在，然后重新启动应用。"
+        log_msg "ERROR: ap_fix_runtime_permissions failed"
+        exit 1
+    fi
+
+    marker="${VAR_DIR}/.autopower-uninstalled"
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        if [ -d "$marker" ] && [ ! -L "$marker" ]; then
+            fail "卸载标记路径异常（是目录）：${marker}。请检查后删除再重启应用。"
+        fi
+        if ! ap_remove_uninstall_marker "$VAR_DIR"; then
+            fail "无法移除卸载标记：${marker}。请检查数据目录权限后重试。"
+        fi
+        log_msg "Removed stale uninstall marker: ${marker}"
+    fi
+
+    if ap_deploy_executor "$LOG_FILE"; then
+        log_msg "upgrade_callback done: old_version=${OLD_VERSION}, new_version=${APP_VERSION}, auto_executor=ok"
+        printf '%s\n' "AutoPower: 升级完成（${OLD_VERSION} -> ${APP_VERSION}）：权限已自动修正，root 执行器已自动更新，无需手工执行命令。"
+        exit 0
+    fi
+
+    log_msg "ERROR: automatic root executor update failed"
+    write_visible "AutoPower: 应用已升级，但自动更新 root 执行器失败。"
+    write_visible "AutoPower: 请确认 fnOS 的 systemctl/rtcwake 可用，并查看日志 ${LOG_FILE}。"
+    write_visible "AutoPower: 打开 AutoPower 页面后，告警区域会给出可复制的兜底部署命令。"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 非 root 兼容路径（正常 fnOS 安装不会进入此分支）
+# ---------------------------------------------------------------------------
 if [ ! -e "$VAR_DIR" ]; then
     if ! mkdir -p -- "$VAR_DIR" 2>/dev/null; then
         print_migration_hint
@@ -69,7 +116,6 @@ fi
 if [ ! -d "$VAR_DIR" ]; then
     fail "运行时数据路径不是目录：${VAR_DIR}。请管理员检查后重试。"
 fi
-
 probe="${VAR_DIR}/.autopower-write-test.$$"
 if [ ! -w "$VAR_DIR" ] || [ ! -x "$VAR_DIR" ] || ! ( : >"$probe" ) 2>/dev/null; then
     rm -f -- "$probe" 2>/dev/null || true
@@ -78,52 +124,18 @@ if [ ! -w "$VAR_DIR" ] || [ ! -x "$VAR_DIR" ] || ! ( : >"$probe" ) 2>/dev/null; 
 fi
 rm -f -- "$probe" 2>/dev/null || true
 
-if [ "$(id -u 2>/dev/null || echo '')" = "0" ]; then
-    log_msg "WARNING: upgrade_callback is running as root; fnOS 按 config/privilege 应以包用户 ${PKG_USER} 运行。"
-    printf '%s\n' "AutoPower: 警告：升级回调正以 root 身份运行，预期应为包用户 ${PKG_USER}；将继续执行但不做任何 root 操作。" >&2
-fi
-
-log_msg "upgrade_callback start: old_version=${OLD_VERSION}, new_version=${APP_VERSION}, user=$(id -un 2>/dev/null || echo unknown), var=${VAR_DIR}"
-
-# 清理卸载标记：若旧版本或上次卸载留下标记，升级完成后应恢复调度。
-MARKER="${VAR_DIR}/.autopower-uninstalled"
-if [ -e "$MARKER" ] || [ -L "$MARKER" ]; then
-    if [ -d "$MARKER" ] && [ ! -L "$MARKER" ]; then
-        fail "卸载标记路径异常（是目录）：${MARKER}。请管理员检查后删除再重启应用。"
+log_msg "upgrade_callback start (non-root): old_version=${OLD_VERSION}, new_version=${APP_VERSION}, user=$(id -un 2>/dev/null || echo unknown), var=${VAR_DIR}"
+marker="${VAR_DIR}/.autopower-uninstalled"
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+    if [ -d "$marker" ] && [ ! -L "$marker" ]; then
+        fail "卸载标记路径异常（是目录）：${marker}。请检查后删除再重启应用。"
     fi
-    if ! rm -f -- "$MARKER" 2>/dev/null; then
-        fail "无法移除卸载标记：${MARKER}。请检查运行时数据目录权限后重试。"
+    if ! ap_remove_uninstall_marker "$VAR_DIR"; then
+        fail "无法移除卸载标记：${marker}。请检查数据目录权限后重试。"
     fi
-    log_msg "Removed stale uninstall marker: ${MARKER}"
+    log_msg "Removed stale uninstall marker: ${marker}"
 fi
-
-# 只读检查：旧 root 单元由执行器 install 清理；执行器需管理员按页面提示重新部署。
-legacy_units=0
-for unit in /etc/systemd/system/autopoweron.service /etc/systemd/system/autopoweroff.service; do
-    if [ -e "$unit" ]; then
-        legacy_units=1
-        log_msg "NOTICE: legacy root unit present: ${unit}"
-    fi
-done
-executor_version=""
-if [ -r /usr/local/lib/autopower/VERSION ]; then
-    executor_version="$(head -n 1 -- /usr/local/lib/autopower/VERSION 2>/dev/null | tr -d '[:space:]')"
-    log_msg "NOTICE: existing root executor version: ${executor_version:-unknown}"
-fi
-
-# 注意：这里不能把执行器版本与 APP_VERSION（应用包版本）比较——两者可能不同步，
-# 且执行器期望版本以 core.EXECUTOR_VERSION 为准，由 Web 页面/状态接口负责判定。
-# 回调只根据旧 root 单元是否存在给出重部署提示；其余情况由页面显示“执行器需更新”。
-executor_action="none"
-if [ "$legacy_units" = "1" ]; then
-    executor_action="admin_redeploy_required"
-    log_msg "NOTICE: legacy root units present (installed executor=${executor_version:-none}, legacy_units=${legacy_units}); an administrator must redeploy the root executor from the AutoPower web UI to remove them."
-fi
-
-log_msg "upgrade_callback done: old_version=${OLD_VERSION}, new_version=${APP_VERSION}, var_writable=1, marker_cleared=1, executor_version=${executor_version:-none}, legacy_units=${legacy_units}, executor_action=${executor_action}"
-
-printf '%s\n' "AutoPower: 升级回调完成（${OLD_VERSION} -> ${APP_VERSION}）：运行时数据目录可写，卸载标记已清理。"
-if [ "$executor_action" = "admin_redeploy_required" ]; then
-    printf '%s\n' "AutoPower: 检测到 root 执行器需要更新（或存在旧 root 单元）；请登录 AutoPower 页面，按提示由管理员重新部署执行器。"
-fi
+log_msg "WARNING: upgrade_callback is running as $(id -un 2>/dev/null || echo unknown), not root; automatic executor update skipped"
+log_msg "upgrade_callback done (non-root): old_version=${OLD_VERSION}, new_version=${APP_VERSION}, var_writable=1, marker_cleared=1"
+write_visible "AutoPower: 升级回调以非 root 身份运行，未自动更新 root 执行器；页面会显示部署命令作为兜底。"
 exit 0

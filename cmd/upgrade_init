@@ -1,7 +1,6 @@
 #!/bin/bash
 
-# AutoPower 2.0 升级前脚本（fnOS 以包用户调用）。
-# 升级不做任何 root 操作；数据目录权限检查、卸载标记清理与升级日志在 upgrade_callback 中完成。
-# root 执行器不随应用升级，由管理员根据 Web 页面提示重新部署。
+# AutoPower 2.0.2 升级前脚本（fnOS 以 root 调用）。
+# 升级前无需准备；升级后由 upgrade_callback 自动修正数据权限并更新 root 执行器。
 
 exit 0
